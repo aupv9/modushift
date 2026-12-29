@@ -1,0 +1,31 @@
+# proto-file: contracts/analyzer.proto
+# proto-message: modushift.analyzer.v1.ScanResponse
+protocol: 1
+analyzer_name: "python-fastapi"
+analyzer_version: "0.1.0"
+processed_paths: "inventory/service.py"
+processed_paths: "orders/router.py"
+facts {
+  kind: FACT_KIND_WRITE
+  source: "inventory"
+  target: "stock"
+  symbol: "update"
+  path: "inventory/service.py"
+  line: 7
+}
+facts {
+  kind: FACT_KIND_CALL
+  source: "orders"
+  target: "inventory"
+  symbol: "reserve"
+  path: "orders/router.py"
+  line: 14
+}
+facts {
+  kind: FACT_KIND_TX_PASS
+  source: "orders"
+  target: "inventory"
+  symbol: "reserve"
+  path: "orders/router.py"
+  line: 14
+}

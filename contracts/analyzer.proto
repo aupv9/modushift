@@ -1,0 +1,52 @@
+// PROVISIONAL: reconstructed from TSD sections 3-5. The original
+// contracts/analyzer.proto was not available when the project was set up, so
+// message names and field numbers here are not authoritative. Replace this file
+// with the original and run `make generate` before building on it.
+syntax = "proto3";
+
+package modushift.analyzer.v1;
+
+message ScanRequest {
+  uint32 protocol = 1;
+  repeated SourceFile files = 2;
+}
+
+message SourceFile {
+  // Module ID declared in the config.
+  string module = 1;
+  // POSIX path relative to the scan root.
+  string path = 2;
+  bytes content = 3;
+}
+
+message ScanResponse {
+  uint32 protocol = 1;
+  string analyzer_name = 2;
+  string analyzer_version = 3;
+  // Every requested path exactly once, including files that failed to parse.
+  repeated string processed_paths = 4;
+  repeated Fact facts = 5;
+}
+
+enum FactKind {
+  FACT_KIND_UNSPECIFIED = 0;
+  FACT_KIND_ENDPOINT = 1;
+  FACT_KIND_CALL = 2;
+  FACT_KIND_READ = 3;
+  FACT_KIND_WRITE = 4;
+  FACT_KIND_TX_PASS = 5;
+  FACT_KIND_UNKNOWN = 6;
+  FACT_KIND_PARSE_ERROR = 7;
+}
+
+message Fact {
+  FactKind kind = 1;
+  // Module ID that owns `path`.
+  string source = 2;
+  // Module ID, table name or HTTP verb. Empty for UNKNOWN and PARSE_ERROR.
+  string target = 3;
+  string symbol = 4;
+  string path = 5;
+  // 1-based.
+  uint32 line = 6;
+}

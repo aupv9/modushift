@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.binpb binary
+*.pb.go linguist-generated
+*_pb2.py linguist-generated

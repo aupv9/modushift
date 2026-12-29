@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "stack": "fastapi-sqlalchemy",
+  "modules": {
+    "inventory": "inventory",
+    "notify": "notify",
+    "orders": "orders"
+  },
+  "owners": {
+    "orders": "orders",
+    "stock": "inventory"
+  }
+}
