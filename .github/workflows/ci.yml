@@ -21,5 +21,12 @@ jobs:
       - name: Generated code is up to date
         run: git diff --exit-code
       - run: make check
+      - name: Run the built binary on the POS example
+        run: |
+          mkdir out
+          ./bin/modushift scan --root examples/pos --config examples/pos/modushift.json --out out/scan
+          ./bin/modushift plan --report out/scan/report.json --module inventory --out out/plan
+          cmp out/scan/report.json examples/expected/report.json
+          cmp out/plan/plan.json examples/expected/plan.json
       - name: Build for macOS arm64
         run: GOOS=darwin GOARCH=arm64 go build ./...

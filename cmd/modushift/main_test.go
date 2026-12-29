@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/aupv9/modushift/internal/plugin"
 )
 
 func TestRun(t *testing.T) {
@@ -36,14 +38,11 @@ func TestRun(t *testing.T) {
 		{"scan bad fail-on", scan("--fail-on", "review"), 2, "", "INVALID_INPUT: --fail-on"},
 		{"plan missing flag", []string{"plan", "--report", "r", "--out", "o"}, 2, "", "INVALID_INPUT: --module is required"},
 		{"plan bad module", []string{"plan", "--report", "r", "--module", "Bad", "--out", "o"}, 2, "", "INVALID_INPUT: --module"},
-
-		{"scan not implemented", scan(), 3, "", "EXEC_ERROR"},
-		{"plan not implemented", []string{"plan", "--report", "r", "--module", "m", "--out", "o"}, 3, "", "EXEC_ERROR"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if got := run(tt.args, &stdout, &stderr); got != tt.wantExit {
+			if got := run(t.Context(), tt.args, &stdout, &stderr, plugin.Analyzer{}); got != tt.wantExit {
 				t.Errorf("exit = %d, want %d (stderr %q)", got, tt.wantExit, stderr.String())
 			}
 			checkOutput(t, "stdout", stdout.String(), tt.wantStdout)

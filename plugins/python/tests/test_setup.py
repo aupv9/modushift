@@ -22,12 +22,32 @@ def test_scan_response_wire_format():
     assert want.SerializeToString(deterministic=True) == wire
 
 
-def test_runs_in_isolated_mode_with_clean_stdout():
-    result = subprocess.run(
-        [sys.executable, "-I", "-m", "modushift_python"], input=b"", capture_output=True
+def run_plugin(stdin: bytes) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-m", "modushift_python"], input=stdin, capture_output=True
     )
-    assert result.returncode == 1
-    assert result.stdout == b""
+
+
+def framed(request: analyzer_pb2.ScanRequest) -> bytes:
+    payload = request.SerializeToString()
+    return len(payload).to_bytes(4, "big") + payload
+
+
+def test_empty_request_gets_one_empty_response():
+    result = run_plugin(framed(analyzer_pb2.ScanRequest(protocol=1)))
+    assert (result.returncode, result.stderr) == (0, b"")
+    assert int.from_bytes(result.stdout[:4], "big") == len(result.stdout) - 4
+    assert analyzer_pb2.ScanResponse.FromString(result.stdout[4:]) == analyzer_pb2.ScanResponse(
+        protocol=1, analyzer_name="python-fastapi", analyzer_version="0.1.0"
+    )
+
+
+def test_bad_requests_leave_stdout_empty():
+    good = framed(analyzer_pb2.ScanRequest(protocol=1))
+    wrong_protocol = framed(analyzer_pb2.ScanRequest(protocol=2))
+    for stdin in (b"", b"\0\0", b"\0\0\0\0", good[:-1], good + b"\0", wrong_protocol):
+        result = run_plugin(stdin)
+        assert (result.returncode, result.stdout) == (1, b"")
 
 
 def test_pos_fixture_is_consistent():

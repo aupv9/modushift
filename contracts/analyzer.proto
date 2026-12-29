@@ -1,7 +1,7 @@
 // PROVISIONAL: reconstructed from TSD sections 3-5. The original
-// contracts/analyzer.proto was not available when the project was set up, so
-// message names and field numbers here are not authoritative. Replace this file
-// with the original and run `make generate` before building on it.
+// contracts/analyzer.proto was not available, so message names and field
+// numbers here are not authoritative. After replacing this file, run
+// `make generate` and adapt internal/plugin and the Python plugin.
 syntax = "proto3";
 
 package modushift.analyzer.v1;
@@ -9,6 +9,15 @@ package modushift.analyzer.v1;
 message ScanRequest {
   uint32 protocol = 1;
   repeated SourceFile files = 2;
+  // Every configured module, including empty ones. The analyzer needs the
+  // directories to recognize internal imports (TSD section 4).
+  repeated Module modules = 3;
+}
+
+message Module {
+  string id = 1;
+  // POSIX path relative to the scan root.
+  string dir = 2;
 }
 
 message SourceFile {

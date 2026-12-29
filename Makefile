@@ -5,8 +5,10 @@ UV := uv --project plugins/python
 PROTOC := $(UV) run --locked python -I -m grpc_tools.protoc
 GO_PKG := github.com/aupv9/modushift/internal/contract
 SAMPLE := contracts/testdata/scan_response
+# The binary looks for its analyzer in this directory next to itself.
+BUNDLE := $(CURDIR)/bin/python-fastapi/venv
 
-.PHONY: setup build generate lint test check
+.PHONY: setup build generate golden lint test check
 
 setup:
 	go mod download
@@ -14,6 +16,8 @@ setup:
 
 build:
 	go build -trimpath -o bin/modushift ./cmd/modushift
+	UV_PROJECT_ENVIRONMENT=$(BUNDLE) $(UV) sync --locked --no-dev --no-editable \
+		--compile-bytecode --reinstall-package modushift-python
 
 generate:
 	go build -o bin/protoc-gen-go google.golang.org/protobuf/cmd/protoc-gen-go
@@ -22,6 +26,10 @@ generate:
 		--python_out=plugins/python/src/modushift_python analyzer.proto
 	$(PROTOC) -I contracts --deterministic_output \
 		--encode=modushift.analyzer.v1.ScanResponse analyzer.proto < $(SAMPLE).txtpb > $(SAMPLE).binpb
+
+# Review the diff of examples/expected before committing it.
+golden:
+	go test ./cmd/modushift -run TestPOSGolden -update
 
 lint:
 	@test -z "$$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }

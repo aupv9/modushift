@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aupv9/modushift/internal/graph"
 )
 
 const (
@@ -45,10 +47,7 @@ const (
 	maxTimeout     = 600
 )
 
-var (
-	idPattern      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-	timeoutPattern = regexp.MustCompile(`^[0-9]{1,3}$`)
-)
+var timeoutPattern = regexp.MustCompile(`^[0-9]{1,3}$`)
 
 type scanOptions struct {
 	root, config, out string
@@ -92,7 +91,7 @@ func parsePlan(args []string) (opts planOptions, help bool, err error) {
 	if help || err != nil {
 		return planOptions{}, help, err
 	}
-	if !idPattern.MatchString(values["--module"]) {
+	if !graph.ValidID(values["--module"]) {
 		return planOptions{}, false, errors.New("--module is not a valid module ID")
 	}
 	return planOptions{report: values["--report"], module: values["--module"], out: values["--out"]}, false, nil

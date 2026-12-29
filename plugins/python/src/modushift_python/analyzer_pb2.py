@@ -24,21 +24,23 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0e\x61nalyzer.proto\x12\x15modushift.analyzer.v1\"Q\n\x0bScanRequest\x12\x10\n\x08protocol\x18\x01 \x01(\r\x12\x30\n\x05\x66iles\x18\x02 \x03(\x0b\x32!.modushift.analyzer.v1.SourceFile\";\n\nSourceFile\x12\x0e\n\x06module\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0f\n\x07\x63ontent\x18\x03 \x01(\x0c\"\x96\x01\n\x0cScanResponse\x12\x10\n\x08protocol\x18\x01 \x01(\r\x12\x15\n\ranalyzer_name\x18\x02 \x01(\t\x12\x18\n\x10\x61nalyzer_version\x18\x03 \x01(\t\x12\x17\n\x0fprocessed_paths\x18\x04 \x03(\t\x12*\n\x05\x66\x61\x63ts\x18\x05 \x03(\x0b\x32\x1b.modushift.analyzer.v1.Fact\"\x81\x01\n\x04\x46\x61\x63t\x12-\n\x04kind\x18\x01 \x01(\x0e\x32\x1f.modushift.analyzer.v1.FactKind\x12\x0e\n\x06source\x18\x02 \x01(\t\x12\x0e\n\x06target\x18\x03 \x01(\t\x12\x0e\n\x06symbol\x18\x04 \x01(\t\x12\x0c\n\x04path\x18\x05 \x01(\t\x12\x0c\n\x04line\x18\x06 \x01(\r*\xc3\x01\n\x08\x46\x61\x63tKind\x12\x19\n\x15\x46\x41\x43T_KIND_UNSPECIFIED\x10\x00\x12\x16\n\x12\x46\x41\x43T_KIND_ENDPOINT\x10\x01\x12\x12\n\x0e\x46\x41\x43T_KIND_CALL\x10\x02\x12\x12\n\x0e\x46\x41\x43T_KIND_READ\x10\x03\x12\x13\n\x0f\x46\x41\x43T_KIND_WRITE\x10\x04\x12\x15\n\x11\x46\x41\x43T_KIND_TX_PASS\x10\x05\x12\x15\n\x11\x46\x41\x43T_KIND_UNKNOWN\x10\x06\x12\x19\n\x15\x46\x41\x43T_KIND_PARSE_ERROR\x10\x07\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0e\x61nalyzer.proto\x12\x15modushift.analyzer.v1\"\x81\x01\n\x0bScanRequest\x12\x10\n\x08protocol\x18\x01 \x01(\r\x12\x30\n\x05\x66iles\x18\x02 \x03(\x0b\x32!.modushift.analyzer.v1.SourceFile\x12.\n\x07modules\x18\x03 \x03(\x0b\x32\x1d.modushift.analyzer.v1.Module\"!\n\x06Module\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0b\n\x03\x64ir\x18\x02 \x01(\t\";\n\nSourceFile\x12\x0e\n\x06module\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0f\n\x07\x63ontent\x18\x03 \x01(\x0c\"\x96\x01\n\x0cScanResponse\x12\x10\n\x08protocol\x18\x01 \x01(\r\x12\x15\n\ranalyzer_name\x18\x02 \x01(\t\x12\x18\n\x10\x61nalyzer_version\x18\x03 \x01(\t\x12\x17\n\x0fprocessed_paths\x18\x04 \x03(\t\x12*\n\x05\x66\x61\x63ts\x18\x05 \x03(\x0b\x32\x1b.modushift.analyzer.v1.Fact\"\x81\x01\n\x04\x46\x61\x63t\x12-\n\x04kind\x18\x01 \x01(\x0e\x32\x1f.modushift.analyzer.v1.FactKind\x12\x0e\n\x06source\x18\x02 \x01(\t\x12\x0e\n\x06target\x18\x03 \x01(\t\x12\x0e\n\x06symbol\x18\x04 \x01(\t\x12\x0c\n\x04path\x18\x05 \x01(\t\x12\x0c\n\x04line\x18\x06 \x01(\r*\xc3\x01\n\x08\x46\x61\x63tKind\x12\x19\n\x15\x46\x41\x43T_KIND_UNSPECIFIED\x10\x00\x12\x16\n\x12\x46\x41\x43T_KIND_ENDPOINT\x10\x01\x12\x12\n\x0e\x46\x41\x43T_KIND_CALL\x10\x02\x12\x12\n\x0e\x46\x41\x43T_KIND_READ\x10\x03\x12\x13\n\x0f\x46\x41\x43T_KIND_WRITE\x10\x04\x12\x15\n\x11\x46\x41\x43T_KIND_TX_PASS\x10\x05\x12\x15\n\x11\x46\x41\x43T_KIND_UNKNOWN\x10\x06\x12\x19\n\x15\x46\x41\x43T_KIND_PARSE_ERROR\x10\x07\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'analyzer_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_FACTKIND']._serialized_start=471
-  _globals['_FACTKIND']._serialized_end=666
-  _globals['_SCANREQUEST']._serialized_start=41
-  _globals['_SCANREQUEST']._serialized_end=122
-  _globals['_SOURCEFILE']._serialized_start=124
-  _globals['_SOURCEFILE']._serialized_end=183
-  _globals['_SCANRESPONSE']._serialized_start=186
-  _globals['_SCANRESPONSE']._serialized_end=336
-  _globals['_FACT']._serialized_start=339
-  _globals['_FACT']._serialized_end=468
+  _globals['_FACTKIND']._serialized_start=555
+  _globals['_FACTKIND']._serialized_end=750
+  _globals['_SCANREQUEST']._serialized_start=42
+  _globals['_SCANREQUEST']._serialized_end=171
+  _globals['_MODULE']._serialized_start=173
+  _globals['_MODULE']._serialized_end=206
+  _globals['_SOURCEFILE']._serialized_start=208
+  _globals['_SOURCEFILE']._serialized_end=267
+  _globals['_SCANRESPONSE']._serialized_start=270
+  _globals['_SCANRESPONSE']._serialized_end=420
+  _globals['_FACT']._serialized_start=423
+  _globals['_FACT']._serialized_end=552
 # @@protoc_insertion_point(module_scope)

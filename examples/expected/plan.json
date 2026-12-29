@@ -1,0 +1,27 @@
+{
+  "finding_indexes": [
+    0
+  ],
+  "fingerprint": "98b137938a728026fe2e48b01a01d3723820bb65d503fe92b97f01ff0e68f60e",
+  "incoming": [
+    "orders"
+  ],
+  "module": "inventory",
+  "outgoing": [],
+  "partial": false,
+  "read_tables": [],
+  "schema": 1,
+  "status": "REVIEW",
+  "steps": [
+    "CONFIRM_BOUNDARY",
+    "TRACE_TRANSACTION",
+    "RESCAN"
+  ],
+  "tests": [
+    "CHARACTERIZATION",
+    "ROLLBACK"
+  ],
+  "write_tables": [
+    "stock"
+  ]
+}
