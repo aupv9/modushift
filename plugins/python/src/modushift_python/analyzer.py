@@ -8,8 +8,10 @@ import ast
 import re
 import sys
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
+from modushift_python.clauses import Clauses, split_chain
+from modushift_python.project import Export, Project, prefixes
 from modushift_python.scopes import (
     CLASS,
     FUNCTION,
@@ -59,51 +61,6 @@ class Fact:
     line: int
 
 
-@dataclass(frozen=True)
-class Export:
-    """A top-level name as seen from other files."""
-
-    kind: str
-    table: str = ""  # for classes that are mapped models
-    has_methods: bool = False
-
-
-@dataclass
-class Project:
-    """What is known about every file before edges are resolved."""
-
-    dirs: dict[str, str]  # dotted directory to module ID
-    files: dict[str, dict[str, Export] | None] = field(default_factory=dict)  # None if unparsed
-    packages: set[str] = field(default_factory=set)
-
-    def module_of(self, dotted: str) -> str | None:
-        """Return the configured module that contains a dotted name."""
-        return next((self.dirs[p] for p in _prefixes(dotted) if p in self.dirs), None)
-
-    def lookup(self, dotted: str) -> Export | None:
-        """Describe an internal name, or return None if it cannot be resolved."""
-        for prefix in _prefixes(dotted):
-            rest = dotted[len(prefix) + 1 :].split(".") if prefix != dotted else []
-            if prefix in self.files:
-                exports = self.files[prefix]
-                if exports is None:
-                    return None
-                if not rest:
-                    return Export("module")
-                export = exports.get(rest[0])
-                return Export(VALUE) if export and len(rest) > 1 else export
-            if prefix in self.packages:
-                return None if rest else Export("module")
-        return None
-
-
-def _prefixes(dotted: str):
-    """Yield the name itself, then each parent package."""
-    while dotted:
-        yield dotted
-        dotted = dotted.rpartition(".")[0]
-
-
 def analyze(modules: dict[str, str], files: list[tuple[str, str, bytes]]) -> list[Fact]:
     """Analyze (module ID, path, content) files. `modules` maps IDs to directories."""
     sys.setrecursionlimit(RECURSION_LIMIT)
@@ -114,7 +71,7 @@ def analyze(modules: dict[str, str], files: list[tuple[str, str, bytes]]) -> lis
     # Trees are parsed twice rather than kept, which bounds memory use.
     for module, path, content in files:
         name = _module_name(path)
-        project.packages.update(_prefixes(name.rpartition(".")[0]))
+        project.packages.update(prefixes(name.rpartition(".")[0]))
         try:
             project.files[name] = _exports(_parse(content))
         except _ParseFailure as failure:
@@ -165,9 +122,14 @@ def _export(bindings: list[Binding]) -> Export:
     if kinds == {CLASS} and len(bindings) == 1:
         body = bindings[0].node.body
         methods = any(isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) for n in body)
-        return Export(CLASS, _table_name(body), methods)
+        return Export(CLASS, _table_name(body), methods, _is_enum(bindings[0].node))
     # Several definitions of one function are overloads or platform variants.
     return Export(kinds.pop() if len(kinds) == 1 and kinds != {CLASS} else VALUE)
+
+
+def _is_enum(node: ast.ClassDef) -> bool:
+    names = [getattr(base, "attr", None) or getattr(base, "id", "") for base in node.bases]
+    return any(name.endswith(("Enum", "Flag")) for name in names)
 
 
 def _table_name(body: list[ast.stmt]) -> str:
@@ -307,7 +269,15 @@ class _FileAnalyzer:
         if is_session and (not target or (export and export.kind == VALUE)):
             self._session_call(site, func)
         elif target and target != self.module and export:  # None was reported at the import
+            if self._is_column_method(dotted):
+                return
             self._module_call(site, target, dotted.rpartition(".")[2], export)
+
+    def _is_column_method(self, dotted: str) -> bool:
+        """Whether a call like `Stock.id.in_(...)` only builds an expression."""
+        found = self.project.class_of(dotted)
+        # `Stock.query` is a session in disguise, not a column.
+        return bool(found and found[0].table and len(found[1]) == 2 and found[1][0] != "query")
 
     def _module_call(self, site: CallSite, target: str, symbol: str, export: Export) -> None:
         line = site.node.lineno
@@ -370,18 +340,27 @@ class _FileAnalyzer:
 
     def _execute(self, site: CallSite, statement: ast.expr) -> None:
         line = site.node.lineno
+        base, chain = split_chain(statement)
         operation = None
-        if isinstance(statement, ast.Call):
-            dotted, _ = self._resolve(statement.func, site.scope, site.seq)
+        if isinstance(base, ast.Call):
+            dotted, _ = self._resolve(base.func, site.scope, site.seq)
             operation = STATEMENTS.get(dotted or "")
         if not operation:
             self._unknown("DYNAMIC_SQL", line)
             return
-        tables = [self._table(argument, site.scope, site.seq) for argument in statement.args]
+        tables = [self._table(argument, site.scope, site.seq) for argument in base.args]
         if not tables or not all(tables):
             self._unknown("UNKNOWN_MODEL", line)
         for table in filter(None, tables):
             self._emit("READ" if operation == "select" else "WRITE", table, operation, line)
+
+        clauses = Clauses(self.project, self._resolve, site.scope, site.seq)
+        for clause in chain:
+            clauses.add(clause)
+        for table in sorted(clauses.tables - set(tables)):
+            self._emit("READ", table, "select", line)
+        if clauses.unclear:
+            self._unknown("DYNAMIC_SQL", line)
 
     def _is_set(self, receiver: ast.Name, site: CallSite) -> bool:
         """Tell `seen.add(item)` on a set apart from `session.add(item)`."""

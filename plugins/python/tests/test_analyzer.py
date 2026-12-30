@@ -134,7 +134,7 @@ def unknown(symbol, line):
         ("""
          from sqlalchemy import select
          from inventory.models import Stock
-         db.execute(select(Stock).where(Stock.id == 1))
+         db.execute(select(Stock).join(Stock.items))
          """, [unknown("DYNAMIC_SQL", 3)]),
         ("from sqlalchemy import select\ndb.execute(select(Missing))", [unknown("UNKNOWN_MODEL", 2)]),
         ("""
@@ -286,3 +286,137 @@ def test_add_variable_uses_the_class_visible_at_the_assignment():
 
 def test_add_to_a_set_is_not_a_write():
     assert orders("from inventory.models import Stock\nseen = set()\nseen.add(Stock())") == []
+
+
+ORDER = ("READ", "orders", "select")
+READ_STOCK = ("READ", "stock", "select")
+DYNAMIC = unknown("DYNAMIC_SQL", 1)
+CHAIN_FILES = {
+    "orders/models.py": """
+        import enum
+        from config import Base
+        class Order(Base):
+            __tablename__ = "orders"
+        class Vip(Order):
+            pass
+        class Status(enum.StrEnum):
+            PAID = "paid"
+        LIMIT = 10
+        table = Table("raw")
+        """,
+}
+CHAIN_HEADER = """
+import datetime
+import sqlalchemy as sa
+from config import settings
+from core.models import User
+from sqlalchemy import and_, delete, desc, exists, func, insert, or_, select, text, update
+from sqlalchemy.orm import aliased, selectinload
+from inventory.models import Stock
+from orders.models import LIMIT, Order, Status, Vip, table
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("select(Order).where(Order.id == order_id)", [ORDER]),
+        ("select(Order).where(Order.id == payload.id, Order.open).where(~Order.hidden)", [ORDER]),
+        ("select(Order).filter(or_(Order.a.is_(None), and_(Order.b > 1, Order.c < LIMIT)))", [ORDER]),
+        ("select(Order).where((Order.a == 1) | (Order.b == str(x)) & sa.not_(Order.c))", [ORDER]),
+        ("select(Order).where(Order.id.in_(ids), Order.b.not_in([1, *more]))", [ORDER]),
+        ("select(Order).where(Order.id.in_([i.id for i in items]))", [ORDER]),
+        ("select(Order).where(Order.status == Status.PAID, Order.c == settings.region)", [ORDER]),
+        ("select(Order).where(func.lower(Order.name).like(f'{q}%'))", [ORDER]),
+        ("select(Order).where(Order.at < datetime.datetime.now())", [ORDER]),
+        ("select(Order).filter_by(id=order_id).order_by(Order.at.desc(), 'id').limit(n).offset(n * 2)", [ORDER]),
+        ("select(Order).group_by(Order.a).having(func.count() > 1).order_by(func.count().desc())", [ORDER]),
+        ("select(Order).distinct().with_for_update(skip_locked=True)", [ORDER]),
+        ("select(Order).where(Order.id == existing.id)", [ORDER]),
+        ("select(Order).where(Order.id == made.id, Order.x == row.x)", [ORDER]),
+        ("update(Order).where(Order.id == 1).values(status=Status.PAID, **changes)",
+         [("WRITE", "orders", "update")]),
+        ("delete(Order).where(Order.id == 1)", [("WRITE", "orders", "delete")]),
+        ("insert(Order).values(id=1).returning(Order.id)", [("WRITE", "orders", "insert")]),
+        # Other tables in the clauses are read
+        ("select(Order).where(Order.sku == Stock.sku)", [ORDER, READ_STOCK]),
+        ("select(Order).where(Stock.sku.in_(skus), Stock.id == Order.id)", [ORDER, READ_STOCK]),
+        ("select(Order).order_by(Stock.id)", [ORDER, READ_STOCK]),
+        ("update(Order).values(sku=Stock.sku)", [("WRITE", "orders", "update"), READ_STOCK]),
+    ],
+)
+def test_statement_clauses(statement, expected):
+    assert clauses(statement) == sorted(expected)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # Subqueries, aliases and raw SQL
+        "select(Order).where(Order.id.in_(select(Order.id)))",
+        "select(Order).where(exists().where(Order.id == 1))",
+        "select(Order).where(Order.id.in_(subquery))",
+        "select(Order).where(Order.id == alias.id)",
+        "select(Order).where(Order.id == column)",
+        "select(Order).where(text('secret'))",
+        "select(Order).where(Order.id == sa.literal_column('secret'))",
+        "select(Order).where(Order.id == cte.c.id)",
+        "select(Order).where(Order.id == table.c.id)",
+        "update(Order).values(total=select(func.sum(Order.id)).scalar_subquery())",
+        # Conditions built elsewhere
+        "select(Order).where(condition)",
+        "select(Order).where(*conditions)",
+        "select(Order).where(visible_to(user))",
+        "select(Order).where(Order.id == 1, or_(*conditions))",
+        "select(Order).where(Order.id.in_(find_ids()))",
+        "select(Order).where(Order.a == 1 if flag else condition)",
+        "select(Order).order_by(sort)",
+        # Relationships and classes that may be mapped
+        "select(Order).where(Order.items.any())",
+        "select(Order).where(Order.customer.has(name='x'))",
+        "select(Order).where(Order.id == Vip.id)",
+        "select(Order).where(Order.user_id == User.id)",
+    ],
+)
+def test_unclear_clauses_keep_the_table_and_add_an_unknown(statement):
+    kind = ("WRITE", "orders", "update") if statement.startswith("update") else ORDER
+    assert clauses(statement) == sorted([kind, DYNAMIC[:3]])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "select(Order).join(Stock).where(Order.id == 1)",
+        "select(Order).options(selectinload(Order.items))",
+        "select(Order).union(other)",
+        "build().where(Order.id == 1)",
+        "statement.where(Order.id == 1)",
+    ],
+)
+def test_other_chains_stay_unknown(statement):
+    assert clauses(statement) == [DYNAMIC[:3]]
+
+
+def clauses(statement):
+    """Return the facts of the line that executes the statement, without line numbers."""
+    setup = [
+        "existing = db.first()",
+        "made = Order()",
+        "row = (db.fetch(select(Stock.id))).one()",
+        "subquery = select(Stock.id).subquery()",
+        "alias = aliased(Stock)",
+        "column = Stock.id",
+    ]
+    lines = [*CHAIN_HEADER.strip().split("\n"), "async def f(db, order_id, ids, payload, q, n):"]
+    lines += [f"    {line}" for line in (*setup, f"await db.execute({statement})")]
+    found = facts(CHAIN_FILES | {"orders/x.py": "\n".join(lines)}, "orders/x.py")
+    return [f[:3] for f in found if f[3] == len(lines)]
+
+
+def test_methods_of_another_model_are_still_unknown():
+    source = "from inventory.models import Stock\nStock.build()\nStock.query.all()\nStock.id.in_(ids)"
+    assert orders(source) == [unknown("DYNAMIC_CALL", 2), unknown("DYNAMIC_CALL", 3)]
+
+
+def test_a_column_named_c_is_not_a_table():
+    assert clauses("select(Order).where(Order.c.is_(None), Order.id == payload.c)") == [ORDER]
