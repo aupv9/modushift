@@ -41,4 +41,4 @@
 
 ## Limitations
 
-These results come from static analysis. The tool does not follow callbacks, re-exports, ORM relationships, raw SQL, joins, subqueries, sessions stored on objects, relative imports or run-time dependency injection. `CANDIDATE` only means that no obstacle was found within the supported patterns.
+These results come from static analysis. The tool does not follow callbacks, re-exports, ORM relationships, raw SQL, joins, subqueries or run-time dependency injection. `CANDIDATE` only means that no obstacle was found within the supported patterns.

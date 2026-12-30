@@ -100,7 +100,7 @@ modushift scan --root . --config modushift.json --out ../modushift-report --fail
 The analyzer recognizes these patterns:
 
 - FastAPI routes declared on a module-level `APIRouter()` or `FastAPI()` with a literal path
-- Calls to top-level functions of another module, through any import alias
+- Calls to top-level functions of another module, through any import alias, absolute or relative
 - Models with a literal `__tablename__`
 - `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
 - Clauses chained to these statements: `where`, `filter`, `filter_by`, `having`, `order_by`, `group_by`, `distinct`, `limit`, `offset`, `values`, `returning` and `with_for_update`. Columns of other models in a clause count as reads of their tables
@@ -108,6 +108,7 @@ The analyzer recognizes these patterns:
 - Statements stored in a variable of the same function, including `stmt = stmt.where(...)`. Every assignment that may reach the call counts, so tables from all branches are reported
 - `db.add(order)`, if the same function assigns `order` exactly once, directly from `Order(...)`
 - `with db.begin()` and `async with db.begin()`
+- Sessions stored on an object, such as `self.db` or `uow.session`, wherever `db` appears above
 
 These are reported as unknown (R06):
 
@@ -118,14 +119,15 @@ These are reported as unknown (R06):
 - Statements selecting single columns, such as `select(Order.id)`
 - Statements that come from a parameter, a function call, or a variable outside the function
 - Other session methods, such as `db.get(Order, id)` or `db.add_all(...)`
-- Raw SQL, and sessions stored on an object, such as `self.db.execute(...)`
-- Relative imports, star imports and calls through a re-export
+- Raw SQL
+- `add` on an object that might be a session, such as `self.repository.add(order)`. Sets are recognized if the function or class assigns or annotates them
+- Star imports, relative imports above the scan root and calls through a re-export
 - Calls to a class with methods that belongs to another module
 - Aliases that are reassigned before they are used
 
 These are not detected at all:
 
-- A subquery that reaches a clause through a function parameter, as in `Order.id.in_(ids)`, because `ids` is taken for a plain value
+- A subquery that reaches a clause through a function parameter or an object attribute, as in `Order.id.in_(ids)`, because `ids` is taken for a plain value
 - Functions passed as callbacks, including `Depends(...)`
 - Accesses caused by ORM relationships, and dependency injection at run time
 - Database access through other libraries

@@ -161,6 +161,9 @@ func TestPOSVariants(t *testing.T) {
 	const addParameter = "def f(db, order):\n    db.add(order)\n"
 	const statementVariable = "from sqlalchemy import select\nfrom orders.models import Order\ndef f(db, flag):\n" +
 		"    stmt = select(Order)\n    if flag:\n        stmt = stmt.where(Order.id == 1)\n    return db.scalars(stmt).all()\n"
+	const repository = "from sqlalchemy import select\nfrom .models import Order\nclass Repository:\n" +
+		"    def __init__(self, db):\n        self.db = db\n    def all(self):\n        return self.db.scalars(select(Order))\n"
+	const relativeForeignWrite = "from ..inventory.models import Stock\ndef f(uow):\n    uow.db.add(Stock())\n"
 	statuses := func(inventory, notify, orders string) map[string]string {
 		return map[string]string{"inventory": inventory, "notify": notify, "orders": orders}
 	}
@@ -183,6 +186,10 @@ func TestPOSVariants(t *testing.T) {
 			statuses("REVIEW", "CANDIDATE", "REVIEW")},
 		{"statement in a variable", map[string]string{"orders/extra.py": statementVariable}, nil, 0, "",
 			statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"repository class", map[string]string{"orders/extra.py": repository}, nil, 0, "",
+			statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"foreign write through a relative import", map[string]string{"orders/extra.py": relativeForeignWrite}, nil, 0, "",
+			statuses("BLOCKED", "CANDIDATE", "BLOCKED")},
 		{"unknown model", map[string]string{"orders/extra.py": addParameter}, nil, 0, "",
 			statuses("REVIEW", "REVIEW", "REVIEW")},
 		{"parse error", map[string]string{"orders/extra.py": "def ("}, nil, 4, "PARTIAL", statuses("REVIEW", "REVIEW", "REVIEW")},

@@ -41,6 +41,8 @@ class Scope:
     bindings: dict[str, list[Binding]] = field(default_factory=dict)
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
+    self_name: str = ""  # first parameter of a method
+    attributes: dict[str, list[Binding]] = field(default_factory=dict)  # of a class, via `self`
 
     def bind(self, name: str, binding: Binding) -> None:
         owner = self._owner(name)
@@ -76,11 +78,11 @@ class Scope:
 
 @dataclass(frozen=True)
 class Transaction:
-    """An open ``with NAME.begin()`` block."""
+    """An open ``with SESSION.begin()`` block."""
 
-    session: str
+    session: str  # a name or an attribute chain such as `self.db`
     seq: int
-    scope: Scope | None  # the scope that binds the session name
+    scope: Scope | None  # the scope that binds the first name of the session
 
 
 @dataclass(frozen=True)
@@ -94,11 +96,11 @@ class CallSite:
 
 @dataclass(frozen=True)
 class ImportSite:
-    """One imported name. `target` is empty for relative and star imports."""
+    """One imported name. `target` is empty if it is unsupported."""
 
     line: int
     target: str
-    package: str  # module part of a from-import, else the imported module
+    package: str  # module part of a from-import, else the imported module. Empty if unknown
     unsupported: bool = False
 
 
@@ -134,13 +136,40 @@ def reaching(bindings: list[Binding], seq: int, blocks: Blocks) -> list[Binding]
     return found + [b for b in bindings if b.blocks is None]
 
 
-class FileScopes(ast.NodeVisitor):
-    """Collects bindings, calls, imports and decorated functions."""
+def dotted_name(expr: ast.expr) -> str:
+    """Return `a.b.c` for a name or attribute chain, else an empty string."""
+    parts = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ""
+    return ".".join((expr.id, *reversed(parts)))
 
-    def __init__(self, tree: ast.Module) -> None:
+
+def class_of_self(expr: ast.Attribute, scope: Scope, seq: int) -> Scope | None:
+    """Return the class whose attribute `self.x` is, or None for other objects."""
+    if not isinstance(expr.value, ast.Name):
+        return None
+    name = expr.value.id
+    owner = next((s for s, _ in visible(scope, name, seq)), None)
+    if not owner or owner.self_name != name or len(owner.bindings[name]) != 1:
+        return None
+    return owner.parent
+
+
+class FileScopes(ast.NodeVisitor):
+    """Collects bindings, calls, imports and decorated functions.
+
+    `package` is the dotted package of the file, which relative imports start from.
+    """
+
+    def __init__(self, tree: ast.Module, package: str) -> None:
+        self.package = package
         self.module = Scope("module")
         self.calls: list[CallSite] = []
         self.imports: list[ImportSite] = []
+        self.attribute_writes: dict[str, list[int]] = {}  # `a.b.c` to places that assign it
         self.functions: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Scope, int]] = []
         self._scope = self.module
         self._seq = 0
@@ -187,36 +216,72 @@ class FileScopes(ast.NodeVisitor):
             self._bind(alias.asname or root, IMPORT, target=alias.name if alias.asname else root)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        package = self._absolute(node)
         for alias in node.names:
             name = alias.asname or alias.name
-            if node.level or alias.name == "*":
-                package = "" if node.level else node.module
-                self.imports.append(ImportSite(node.lineno, "", package, unsupported=True))
+            if package is None or alias.name == "*":
+                self.imports.append(ImportSite(node.lineno, "", package or "", unsupported=True))
                 if alias.name != "*":
                     self._bind(name)
             else:
-                target = f"{node.module}.{alias.name}"
-                self.imports.append(ImportSite(node.lineno, target, node.module))
+                target = f"{package}.{alias.name}" if package else alias.name
+                self.imports.append(ImportSite(node.lineno, target, package))
                 self._bind(name, IMPORT, target=target)
+
+    def _absolute(self, node: ast.ImportFrom) -> str | None:
+        """Return the package of an import, or None if it is above the scan root."""
+        if not node.level:
+            return node.module
+        parts = self.package.split(".") if self.package else []
+        kept = len(parts) - (node.level - 1)
+        if kept < 0:
+            return None
+        return ".".join([*parts[:kept], *([node.module] if node.module else [])])
 
     # Assignments: the value is evaluated before the target is bound.
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                self._bind(target.id, node=node.value)
-            else:
-                self.visit(target)
+            self._assign(target, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value is None:
-            return  # declares a type without binding a value
+        if node.value is None:  # declares a type without binding a value
+            if self._scope.kind == "class" and isinstance(node.target, ast.Name):
+                declaration = Binding(VALUE, self._next(), annotation=node.annotation)
+                self._scope.attributes.setdefault(node.target.id, []).append(declaration)
+            return
         self.visit(node.value)
-        if isinstance(node.target, ast.Name):
-            self._bind(node.target.id, node=node.value, annotation=node.annotation)
+        self._assign(node.target, node.value, node.annotation)
+
+    def _assign(
+        self, target: ast.expr, value: ast.expr, annotation: ast.expr | None = None
+    ) -> None:
+        if isinstance(target, ast.Name):
+            self._bind(target.id, node=value, annotation=annotation)
+        elif isinstance(target, ast.Attribute):
+            self._bind_attribute(target, value, annotation)
+            self.visit(target.value)
         else:
-            self.visit(node.target)
+            self.visit(target)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if not isinstance(node.ctx, ast.Load):
+            self._bind_attribute(node)
+        self.visit(node.value)
+
+    def _bind_attribute(
+        self,
+        target: ast.Attribute,
+        value: ast.expr | None = None,
+        annotation: ast.expr | None = None,
+    ) -> None:
+        seq = self._next()
+        if name := dotted_name(target):
+            self.attribute_writes.setdefault(name, []).append(seq)
+        if owner := class_of_self(target, self._scope, seq):
+            binding = Binding(VALUE, seq, node=value, annotation=annotation)
+            owner.attributes.setdefault(target.attr, []).append(binding)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self._visit_all((node.value, node.target))
@@ -283,9 +348,12 @@ class FileScopes(ast.NodeVisitor):
         for item in node.items:
             self._visit_all((item.context_expr, item.optional_vars))
             match item.context_expr:
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=session), attr="begin")):
+                case ast.Call(func=ast.Attribute(value=receiver, attr="begin")) if (
+                    session := dotted_name(receiver)
+                ):
                     seq = self._next()
-                    owner = next((s for s, _ in visible(self._scope, session, seq)), None)
+                    first = session.partition(".")[0]
+                    owner = next((s for s, _ in visible(self._scope, first, seq)), None)
                     self._transactions += (Transaction(session, seq, owner),)
         self._block(node.body)  # a context manager may swallow an exception halfway
         self._transactions = outer
@@ -303,6 +371,8 @@ class FileScopes(ast.NodeVisitor):
             self._blocks = ()
         if arguments:
             a = arguments
+            if outer.kind == "class":
+                self._scope.self_name = next((p.arg for p in (*a.posonlyargs, *a.args)), "")
             for arg in (*a.posonlyargs, *a.args, a.vararg, *a.kwonlyargs, a.kwarg):
                 if arg:
                     self._bind(arg.arg, annotation=arg.annotation)

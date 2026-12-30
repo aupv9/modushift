@@ -106,7 +106,7 @@ def unknown(symbol, line):
         ("import inventory.gone", [unknown("UNRESOLVED_IMPORT", 1)]),
         ("import notify.jobs", [unknown("UNRESOLVED_IMPORT", 1)]),  # module without files
         ("from inventory.service import *", [unknown("UNRESOLVED_IMPORT", 1)]),
-        ("from . import models", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from . import models", [unknown("UNRESOLVED_IMPORT", 1)]),  # no such file
         ("from os import *\nimport gone", []),
         # P03 and P04
         ("""
@@ -169,6 +169,16 @@ def test_patterns(source, expected):
         ("with db.begin():\n  reserve(other)", [(*CALL, 4)]),
         ("with db.begin():\n  reserve(db.bind)", [(*CALL, 4)]),
         ("with db.connect():\n  reserve(db)", [(*CALL, 4)]),
+        # Sessions stored on an object
+        ("with other.db.begin():\n  reserve(other.db)", [(*CALL, 4), (*TX, 4)]),
+        ("with other.db.begin():\n  reserve(db)\n  reserve(other)", [(*CALL, 4), (*CALL, 5)]),
+        ("with other.uow.db.begin():\n  reserve(1, session=other.uow.db)", [(*CALL, 4), (*TX, 4)]),
+        ("with other.db.begin():\n  other.db = 1\n  reserve(other.db)", [(*CALL, 5), unknown("SHADOWED", 5)]),
+        ("with other.uow.db.begin():\n  other.uow, x = y\n  reserve(other.uow.db)",
+         [(*CALL, 5), unknown("SHADOWED", 5)]),
+        ("with other.db.begin():\n  other = db\n  reserve(other.db)", [(*CALL, 5), unknown("SHADOWED", 5)]),
+        ("other.db = 1\nwith other.db.begin():\n  reserve(other.db)\n  other.db = 2", [(*CALL, 5), (*TX, 5)]),
+        ("with other.db.begin():\n  other.cache = 1\n  reserve(other.db)", [(*CALL, 5), (*TX, 5)]),
         # Nested functions run at an unknown time
         ("with db.begin():\n  def later(): reserve(db)", [(*CALL, 4)]),
         ("with db.begin():\n  later = lambda: reserve(db)", [(*CALL, 4)]),
@@ -253,7 +263,11 @@ WRITE = ("WRITE", "stock", "add")
         ("for x in xs:\n  item = Stock(id=x)\n  db.add(item)", [(*WRITE, 5)]),
         ("if (item := Stock()): db.add(item)", [(*WRITE, 3)]),
         ("item = Stock()\ndb.add(item)\nseen = set()\nseen.add(item)", [(*WRITE, 4)]),
-        ("item = Stock()\nself.db.add(item)", [unknown("UNKNOWN_MODEL", 4)]),
+        ("item = Stock()\nself.db.add(item)", [(*WRITE, 4)]),
+        ("item = Stock()\nitem = load()\nself.db.add(item)", [unknown("UNKNOWN_MODEL", 5)]),
+        ("self.db.add(other)", [unknown("UNKNOWN_MODEL", 3)]),
+        ("groups[1].add(other)\ngroups.setdefault(1, set()).add(other)", []),
+        ("item = Stock()\ngroups[1].add(item)", [unknown("UNKNOWN_MODEL", 4)]),
         # Assigned more than once, wherever the other assignment is
         ("item = Stock()\nitem = load()\ndb.add(item)", [unknown("UNKNOWN_MODEL", 5)]),
         ("item = Stock()\ndb.add(item)\nitem = load()", [unknown("UNKNOWN_MODEL", 4)]),
@@ -433,7 +447,9 @@ def last_line(body):
 @pytest.mark.parametrize("method", ["execute", "scalar", "scalars", "stream", "stream_scalars"])
 def test_every_statement_method(method):
     assert last_line(f"await db.{method}(select(Order).where(Order.id == 1))") == [ORDER]
-    assert last_line(f"self.db.{method}(select(Order))") == [DYNAMIC[:3]]
+    for session in ("self.db", "request.state.db", "Session()", "(await self.session())"):
+        assert last_line(f"{session}.{method}(select(Order))") == [ORDER]
+        assert last_line(f"{session}.{method}(query)") == [DYNAMIC[:3]]
     assert last_line(f"(await db.{method}(select(Order).order_by(Stock.id))).all()") == [ORDER, READ_STOCK]
 
 
@@ -543,3 +559,107 @@ def test_unclear_statement_variables(body, known):
 def test_long_chains_of_assignments():
     body = "stmt = select(Order)\n" + "stmt = stmt.where(Order.id != 1)\n" * 1000 + "db.execute(stmt)"
     assert last_line(body) == [ORDER]
+
+
+def test_repository_class():
+    source = """
+        from sqlalchemy import select
+        from inventory.models import Stock
+        class Repository:
+            def __init__(self, db):
+                self.db = db
+            async def get(self, id):
+                stmt = select(Stock).where(Stock.id == id)
+                return (await self.db.scalars(stmt)).one()
+            def create(self):
+                self.db.add(Stock())
+            def save(self, stock):
+                self.db.add(stock)
+        """
+    assert orders(source) == sorted(
+        [(*READ_STOCK, 8), (*WRITE, 10), unknown("UNKNOWN_MODEL", 12)]
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "is_set"),
+    [
+        ("def __init__(self): self.x = set()", True),
+        ("def __init__(self): self.x: set[int] = load()", True),
+        ("def __init__(self):\n  self.x = None\n  self.x = {1}", True),
+        ("x: set[int]", True),
+        ("x: set[int] = field(default_factory=set)", True),
+        ("x = frozenset()", True),
+        ("def __init__(self, x): self.x = x", False),
+        ("def __init__(self):\n  self.x = set()\n  self.x = db", False),
+        ("def __init__(self, other): other.x = set()", False),
+        ("def __init__(self, other):\n  self = other\n  self.x = set()", False),
+        ("x = None", False),
+        ("pass", False),
+    ],
+)
+def test_sets_stored_on_the_object(body, is_set):
+    lines = [f"  {line}" for line in body.split("\n")]
+    method = "  def f(this, item):\n    this.x.add(item)\n    [this.x.add(Stock()) for _ in item]"
+    source = "\n".join(["from inventory.models import Stock", "class A:", *lines, method])
+    line = len(lines) + 4
+    expected = [] if is_set else [unknown("UNKNOWN_MODEL", line), (*WRITE, line + 1)]
+    assert orders(source) == expected
+
+
+NESTED = {
+    "app/__init__.py": "from .inventory.service import reserve",
+    "app/inventory/__init__.py": "from .service import reserve\ndef top(db): ...",
+    "app/inventory/models.py": STOCK,
+    "app/inventory/service.py": SERVICE,
+    "app/orders/models.py": 'class Order(Base):\n    __tablename__ = "orders"',
+    "app/orders/sub/__init__.py": "",
+    "app/orders/sub/deep.py": "def g(): ...",
+}
+
+
+def nested(source, path="app/orders/x.py"):
+    files = [
+        ("inventory" if p.startswith("app/inventory") else "orders", p, dedent(s).lstrip("\n").encode())
+        for p, s in (NESTED | {path: source}).items()
+    ]
+    found = analyze({"orders": "app/orders", "inventory": "app/inventory"}, files)
+    return sorted((f.kind, f.target, f.symbol, f.line) for f in found if f.path == path)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from .models import Order\ndb.add(Order())", [("WRITE", "orders", "add", 2)]),
+        ("from . import models as m\ndb.add(m.Order())", [("WRITE", "orders", "add", 2)]),
+        ("from .sub.deep import g\ng()", []),
+        ("from ..inventory.models import Stock\ndb.add(Stock())", [(*WRITE, 2)]),
+        ("from ..inventory.service import reserve as r\nr(db)", [(*CALL, 2)]),
+        ("from ..inventory import service\nservice.reserve(db)", [(*CALL, 2)]),
+        ("from .. import inventory\ninventory.service.reserve(db)", [(*CALL, 2)]),
+        ("from ...app.inventory.service import reserve\nreserve(db)", [(*CALL, 2)]),
+        ("from ..inventory import top\ntop(db)", [("CALL", "inventory", "top", 2)]),
+        ("from ..inventory.service import reserve\nreserve = 1\nreserve(db)", [unknown("SHADOWED", 3)]),
+        # Outside the configured modules
+        ("from ..core.db import session\nfrom ... import other\nsession(other)", []),
+        # Unresolved
+        ("from .gone import x", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from . import gone", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from ..inventory.service import gone", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from ..inventory.service import *", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from .models import *", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from ..core import *", []),
+        ("from ..inventory import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        # Above the scan root, where the same modules may have another name
+        ("from ....app.inventory.service import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("from .... import *", [unknown("UNRESOLVED_IMPORT", 1)]),
+    ],
+)
+def test_relative_imports(source, expected):
+    assert nested(source) == sorted(expected)
+
+
+def test_relative_imports_in_a_package_file():
+    source = "from .models import Order\nfrom ..inventory.service import reserve\ndb.add(Order())\nreserve(db)"
+    path = "app/orders/__init__.py"
+    assert nested(source, path) == [(*CALL, 4), ("WRITE", "orders", "add", 3)]

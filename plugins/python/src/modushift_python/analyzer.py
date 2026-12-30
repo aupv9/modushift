@@ -20,6 +20,8 @@ from modushift_python.scopes import (
     CallSite,
     FileScopes,
     Scope,
+    class_of_self,
+    dotted_name,
     visible,
 )
 from modushift_python.statements import Statement
@@ -68,7 +70,7 @@ def analyze(modules: dict[str, str], files: list[tuple[str, str, bytes]]) -> lis
         name = _module_name(path)
         project.packages.update(prefixes(name.rpartition(".")[0]))
         try:
-            project.files[name] = _exports(_parse(content))
+            project.files[name] = _exports(_parse(path, content))
         except _ParseFailure as failure:
             project.files[name] = None
             facts[Fact("PARSE_ERROR", module, "", failure.symbol, path, failure.line)] = None
@@ -76,7 +78,8 @@ def analyze(modules: dict[str, str], files: list[tuple[str, str, bytes]]) -> lis
     failed = {fact.path for fact in facts}
     for module, path, content in files:
         if path not in failed:
-            facts.update(dict.fromkeys(_FileAnalyzer(project, module, path, _parse(content)).run()))
+            analyzer = _FileAnalyzer(project, module, path, _parse(path, content))
+            facts.update(dict.fromkeys(analyzer.run()))
     return list(facts)
 
 
@@ -90,13 +93,14 @@ class _ParseFailure(Exception):
         self.line = line
 
 
-def _parse(content: bytes) -> FileScopes:
+def _parse(path: str, content: bytes) -> FileScopes:
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise _ParseFailure("ENCODING", _count_newlines(content[: error.start]) + 1) from None
+    package = path.rpartition("/")[0].replace("/", ".")
     try:
-        return FileScopes(ast.parse(text))
+        return FileScopes(ast.parse(text), package)
     except SyntaxError as error:
         last = _count_newlines(content) + (not content.endswith((b"\n", b"\r")))
         raise _ParseFailure("SYNTAX", min(max(error.lineno or 1, 1), last)) from None
@@ -205,8 +209,7 @@ class _FileAnalyzer:
     def _imports(self) -> None:
         for site in self.scopes.imports:
             if site.unsupported:
-                relative = not site.package
-                unresolved = relative or self.project.module_of(site.package)
+                unresolved = not site.package or self.project.module_of(site.package)
             else:
                 internal = self.project.module_of(site.target)
                 unresolved = internal and self.project.lookup(site.target) is None
@@ -284,16 +287,17 @@ class _FileAnalyzer:
 
     def _transaction(self, site: CallSite, target: str, symbol: str) -> None:
         arguments = [*site.node.args, *(k.value for k in site.node.keywords)]
-        names = {a.id for a in arguments if isinstance(a, ast.Name)}
+        names = {dotted_name(a) for a in arguments}
         for transaction in site.transactions:
             name = transaction.session
-            owner = next((s for s, _ in visible(site.scope, name, site.seq)), None)
+            first = name.partition(".")[0]
+            owner = next((s for s, _ in visible(site.scope, first, site.seq)), None)
             if name not in names or owner is not transaction.scope:
                 continue
-            rebound = owner is not None and any(
-                transaction.seq < b.seq < site.seq for b in owner.bindings[name]
-            )
-            if rebound:
+            writes = [b.seq for b in owner.bindings[first]] if owner else []
+            for part in prefixes(name):
+                writes += self.scopes.attribute_writes.get(part, [])
+            if any(transaction.seq < seq < site.seq for seq in writes):
                 self._unknown("SHADOWED", site.node.lineno)
             else:
                 self._emit("TX_PASS", target, symbol, site.node.lineno)
@@ -303,22 +307,20 @@ class _FileAnalyzer:
         argument = node.args[0] if node.args else next((k.value for k in node.keywords), None)
         if argument is None:
             return
-        by_name = isinstance(func.value, ast.Name)
         if func.attr in STATEMENT_METHODS:
             if func.attr != "execute" and isinstance(argument, ast.Constant):
                 return  # not a session, as in `np.scalar(1)`
-            if by_name:
-                self._execute(site, argument)
-            else:
-                self._unknown("DYNAMIC_SQL", line)
+            self._execute(site, argument)
         elif func.attr == "add":
-            if by_name and self._is_set(func.value, site):
+            # `groups[key].add(item)` is almost always a set, unlike `self.db.add(item)`.
+            named = bool(dotted_name(func.value))
+            if named and self._is_set(func.value, site):
                 return
             table = self._instance_table(argument, site)
-            if table and by_name:
+            if table and named:
                 self._emit("WRITE", table, "add", line)
             elif table or (
-                by_name and not isinstance(argument, ast.Constant | ast.Tuple | ast.JoinedStr)
+                named and not isinstance(argument, ast.Constant | ast.Tuple | ast.JoinedStr)
             ):
                 self._unknown("UNKNOWN_MODEL", line)
         elif func.attr == "add_all":
@@ -339,10 +341,17 @@ class _FileAnalyzer:
         for symbol in sorted(statement.unknown):
             self._unknown(symbol, line)
 
-    def _is_set(self, receiver: ast.Name, site: CallSite) -> bool:
+    def _is_set(self, receiver: ast.Name | ast.Attribute, site: CallSite) -> bool:
         """Tell `seen.add(item)` on a set apart from `session.add(item)`."""
-        _, bindings = next(visible(site.scope, receiver.id, site.seq), (None, []))
-        return bool(bindings) and all(_is_set(b) for b in bindings)
+        if isinstance(receiver, ast.Name):
+            _, bindings = next(visible(site.scope, receiver.id, site.seq), (None, []))
+        elif owner := class_of_self(receiver, site.scope, site.seq):
+            name = receiver.attr
+            bindings = owner.attributes.get(name, []) + owner.bindings.get(name, [])
+        else:
+            return False
+        values = [b for b in bindings if b.annotation or not _is_none(b.node)]
+        return bool(values) and all(_is_set(b) for b in values)
 
     def _instance_table(self, expr: ast.expr, site: CallSite) -> str:
         """Return the table of `Model(...)`, or of a variable that holds one.
@@ -370,6 +379,10 @@ def _has_literal_path(decorator: ast.Call) -> bool:
         if keyword.arg == "path":
             path = keyword.value
     return isinstance(path, ast.Constant) and isinstance(path.value, str)
+
+
+def _is_none(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
 
 
 def _is_set(binding: Binding) -> bool:
