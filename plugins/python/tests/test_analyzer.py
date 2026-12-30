@@ -239,3 +239,50 @@ def test_accepts_empty_files_byte_order_marks_and_long_expressions():
         unknown("UNRESOLVED_IMPORT", 1)
     ]
     assert orders("x = " + " + ".join(["1"] * 2000)) == []
+
+
+WRITE = ("WRITE", "stock", "add")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("item = Stock(id=1)\nitem.id = 2\ndb.add(item)", [(*WRITE, 5)]),
+        ("item: Stock = Stock()\ndb.add(instance=item)", [(*WRITE, 4)]),
+        ("item: Stock\nitem = Stock()\ndb.add(item)", [(*WRITE, 5)]),
+        ("for x in xs:\n  item = Stock(id=x)\n  db.add(item)", [(*WRITE, 5)]),
+        ("if (item := Stock()): db.add(item)", [(*WRITE, 3)]),
+        ("item = Stock()\ndb.add(item)\nseen = set()\nseen.add(item)", [(*WRITE, 4)]),
+        ("item = Stock()\nself.db.add(item)", [unknown("UNKNOWN_MODEL", 4)]),
+        # Assigned more than once, wherever the other assignment is
+        ("item = Stock()\nitem = load()\ndb.add(item)", [unknown("UNKNOWN_MODEL", 5)]),
+        ("item = Stock()\ndb.add(item)\nitem = load()", [unknown("UNKNOWN_MODEL", 4)]),
+        ("if x: item = Stock()\nelse: item = load()\ndb.add(item)", [unknown("UNKNOWN_MODEL", 5)]),
+        ("item = Stock()\ndef g():\n  nonlocal item\n  item = 1\ndb.add(item)", [unknown("UNKNOWN_MODEL", 7)]),
+        ("def g():\n  nonlocal item\n  item = 1\nitem = Stock()\ndb.add(item)", [unknown("UNKNOWN_MODEL", 7)]),
+        ("xs = Stock()\ndb.add(xs)", [unknown("UNKNOWN_MODEL", 4)]),  # also a parameter
+        # Not a direct construction in the same function
+        ("db.add(item)\nitem = Stock()", [unknown("UNKNOWN_MODEL", 3)]),
+        ("item = Stock.build()\ndb.add(item)", [unknown("DYNAMIC_CALL", 3), unknown("UNKNOWN_MODEL", 4)]),
+        ("item, other = Stock(), 1\ndb.add(item)", [unknown("UNKNOWN_MODEL", 4)]),
+        ("item = Plain()\ndb.add(item)", [unknown("UNKNOWN_MODEL", 4)]),
+        ("item = Stock()\ndef g(): db.add(item)", [unknown("UNKNOWN_MODEL", 4)]),
+        ("copy = Stock()\nitem = copy\ndb.add(item)", [unknown("UNKNOWN_MODEL", 5)]),
+    ],
+)
+def test_add_variable(body, expected):
+    indented = "\n".join("  " + line for line in body.split("\n"))
+    source = f"from inventory.models import Plain, Stock\ndef f(self, db, xs):\n{indented}"
+    assert orders(source) == sorted(expected)
+
+
+def test_add_variable_uses_the_class_visible_at_the_assignment():
+    source = (
+        "from inventory.models import Stock\nitem = Stock()\nStock = other\ndb.add(item)\n"
+        "def f(db):\n  db.add(item)"
+    )
+    assert orders(source) == [unknown("UNKNOWN_MODEL", 6), (*WRITE, 4)]
+
+
+def test_add_to_a_set_is_not_a_write():
+    assert orders("from inventory.models import Stock\nseen = set()\nseen.add(Stock())") == []

@@ -40,12 +40,23 @@ class Scope:
                 scope = scope.parent
             return scope
         if name in self.nonlocals:
+            functions = []
             scope = self.parent
-            while scope and scope.parent:
-                if scope.kind == "function" and name in scope.bindings:
-                    return scope
+            while scope:
+                if scope.kind == "function":
+                    functions.append(scope)
                 scope = scope.parent
+            # The outer assignment may only follow later in the file.
+            nearest = functions[0] if functions else self
+            return next((f for f in functions if name in f.bindings), nearest)
         return self
+
+    def enclosing(self) -> "Scope":
+        """Return the scope that runs this code, looking through comprehensions."""
+        scope = self
+        while scope.kind == "comprehension" and scope.parent:
+            scope = scope.parent
+        return scope
 
 
 @dataclass(frozen=True)
@@ -172,10 +183,8 @@ class FileScopes(ast.NodeVisitor):
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
-        scope = self._scope
-        while scope.kind == "comprehension" and scope.parent:
-            scope = scope.parent
-        scope.bind(node.target.id, Binding(VALUE, self._next(), node=node.value))
+        binding = Binding(VALUE, self._next(), node=node.value)
+        self._scope.enclosing().bind(node.target.id, binding)
 
     def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
         self._visit_all((node.iter, node.target, *node.body, *node.orelse))

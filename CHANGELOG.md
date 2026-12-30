@@ -8,6 +8,7 @@ Notable changes are listed here, in the format of [Keep a Changelog](https://kee
 
 - `modushift scan`: analyzes FastAPI and SQLAlchemy projects and writes JSON and Markdown reports
 - `modushift plan`: builds an extraction checklist for one module from a report
+- Detection of `db.add(order)` when `order` is assigned once from a model in the same function
 - Risk rules R01 to R07 and the module statuses `BLOCKED`, `REVIEW` and `CANDIDATE`
 - `--fail-on blocker` to enforce the rules in CI
 

@@ -157,6 +157,8 @@ func TestPOSGolden(t *testing.T) {
 // Conclusions required by PRD section 5.
 func TestPOSVariants(t *testing.T) {
 	const ordersWritesStock = "from sqlalchemy import update\nfrom inventory.models import Stock\ndef f(db):\n    db.execute(update(Stock))\n"
+	const addVariable = "from orders.models import Order\ndef f(db):\n    order = Order()\n    order.sku = 'a'\n    db.add(order)\n"
+	const addParameter = "def f(db, order):\n    db.add(order)\n"
 	statuses := func(inventory, notify, orders string) map[string]string {
 		return map[string]string{"inventory": inventory, "notify": notify, "orders": orders}
 	}
@@ -175,6 +177,10 @@ func TestPOSVariants(t *testing.T) {
 			1, "POLICY_BLOCKER", statuses("BLOCKED", "CANDIDATE", "BLOCKED")},
 		{"unused import", map[string]string{"orders/extra.py": "from inventory.models import Stock\n"}, nil, 0, "",
 			statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"model in a variable", map[string]string{"orders/extra.py": addVariable}, nil, 0, "",
+			statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"unknown model", map[string]string{"orders/extra.py": addParameter}, nil, 0, "",
+			statuses("REVIEW", "REVIEW", "REVIEW")},
 		{"parse error", map[string]string{"orders/extra.py": "def ("}, nil, 4, "PARTIAL", statuses("REVIEW", "REVIEW", "REVIEW")},
 		{"partial wins over policy", map[string]string{"orders/extra.py": ordersWritesStock, "notify/bad.py": "def ("},
 			[]string{"--fail-on", "blocker"}, 4, "PARTIAL", statuses("BLOCKED", "REVIEW", "BLOCKED")},

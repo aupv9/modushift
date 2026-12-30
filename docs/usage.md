@@ -103,11 +103,12 @@ The analyzer recognizes these patterns:
 - Calls to top-level functions of another module, through any import alias
 - Models with a literal `__tablename__`
 - `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
+- `db.add(order)`, if the same function assigns `order` exactly once, directly from `Order(...)`
 - `with db.begin()` and `async with db.begin()`
 
 These are reported as unknown (R06):
 
-- `db.add(order)`, where the model was built earlier and stored in a variable
+- `db.add(order)` in any other case, for example when `order` is a parameter, comes from a query or is assigned twice
 - Statements with a chained method, such as `select(Model).where(...)`
 - Raw SQL, and sessions stored on an object, such as `self.db.execute(...)`
 - Relative imports, star imports and calls through a re-export

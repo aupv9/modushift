@@ -239,9 +239,9 @@ class _FileAnalyzer:
             return f"{self.name}.{name}"
         return None
 
-    def _table(self, expr: ast.expr, site: CallSite) -> str:
+    def _table(self, expr: ast.expr, scope: Scope, seq: int) -> str:
         """Return the table of a mapped class, or an empty string (P03)."""
-        dotted, _ = self._resolve(expr, site.scope, site.seq)
+        dotted, _ = self._resolve(expr, scope, seq)
         if not dotted or not self.project.module_of(dotted):
             return ""
         export = self.project.lookup(dotted)
@@ -349,11 +349,14 @@ class _FileAnalyzer:
             else:
                 self._unknown("DYNAMIC_SQL", line)
         elif func.attr == "add":
-            model = argument.func if isinstance(argument, ast.Call) else None
-            table = self._table(model, site) if model else ""
+            if by_name and self._is_set(func.value, site):
+                return
+            table = self._instance_table(argument, site)
             if table and by_name:
                 self._emit("WRITE", table, "add", line)
-            elif table or (by_name and self._may_be_model(argument, func.value, site)):
+            elif table or (
+                by_name and not isinstance(argument, ast.Constant | ast.Tuple | ast.JoinedStr)
+            ):
                 self._unknown("UNKNOWN_MODEL", line)
         elif func.attr == "add_all":
             self._unknown("UNKNOWN_MODEL", line)
@@ -362,7 +365,7 @@ class _FileAnalyzer:
                 self._unknown("DYNAMIC_SQL", line)
         else:
             model = argument.func if isinstance(argument, ast.Call) else argument
-            if self._table(model, site):
+            if self._table(model, site.scope, site.seq):
                 self._unknown("DYNAMIC_SQL", line)
 
     def _execute(self, site: CallSite, statement: ast.expr) -> None:
@@ -374,18 +377,35 @@ class _FileAnalyzer:
         if not operation:
             self._unknown("DYNAMIC_SQL", line)
             return
-        tables = [self._table(argument, site) for argument in statement.args]
+        tables = [self._table(argument, site.scope, site.seq) for argument in statement.args]
         if not tables or not all(tables):
             self._unknown("UNKNOWN_MODEL", line)
         for table in filter(None, tables):
             self._emit("READ" if operation == "select" else "WRITE", table, operation, line)
 
-    def _may_be_model(self, argument: ast.expr, receiver: ast.Name, site: CallSite) -> bool:
-        """Tell `session.add(order)` apart from adding an item to a set."""
-        if isinstance(argument, ast.Constant | ast.Tuple | ast.JoinedStr):
-            return False
+    def _is_set(self, receiver: ast.Name, site: CallSite) -> bool:
+        """Tell `seen.add(item)` on a set apart from `session.add(item)`."""
         _, bindings = next(visible(site.scope, receiver.id, site.seq), (None, []))
-        return not (bindings and all(_is_set(b) for b in bindings))
+        return bool(bindings) and all(_is_set(b) for b in bindings)
+
+    def _instance_table(self, expr: ast.expr, site: CallSite) -> str:
+        """Return the table of `Model(...)`, or of a variable that holds one.
+
+        A variable counts only if the same function assigns it exactly once,
+        directly from the constructor and before the call.
+        """
+        if isinstance(expr, ast.Call):
+            return self._table(expr.func, site.scope, site.seq)
+        if not isinstance(expr, ast.Name):
+            return ""
+        owner, _ = next(visible(site.scope, expr.id, site.seq), (None, []))
+        if owner is None or owner is not site.scope.enclosing():
+            return ""
+        bindings = owner.bindings[expr.id]
+        value = bindings[0].node
+        if len(bindings) != 1 or bindings[0].seq > site.seq or not isinstance(value, ast.Call):
+            return ""
+        return self._table(value.func, owner, bindings[0].seq)
 
 
 def _has_literal_path(decorator: ast.Call) -> bool:

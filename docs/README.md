@@ -6,7 +6,7 @@
 
 ## Specifications
 
-The original specifications are written in Vietnamese. They define the behavior of M1, and code comments refer to their section numbers.
+The original specifications are written in Vietnamese. They define the behavior of M1 (section 8 of the TSD lists later changes), and code comments refer to their section numbers.
 
 - [PRD](specs/PRD.md): product requirements, scope and release criteria
 - [TDD](specs/TDD.md): technical design and architecture decisions

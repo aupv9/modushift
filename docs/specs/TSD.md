@@ -61,12 +61,12 @@ Schema chuẩn ở contracts/analyzer.proto. Host gửi đúng một frame ScanR
 | P01 | Biến module gán APIRouter() hoặc FastAPI(), decorator .get/.post/.put/.patch/.delete với literal | ENDPOINT ở dòng decorator, target viết hoa |
 | P02 | from inventory.service import reserve as hold rồi hold(db), hoặc import inventory.service as inv rồi inv.reserve(db) | CALL tại dòng biểu thức gọi nếu hàm top-level tồn tại ở module khác |
 | P03 | Class khai báo __tablename__ literal, dùng cùng file hoặc import tường minh | Map symbol class tới table, chưa sinh cạnh khi chỉ khai báo |
-| P04 | db.execute(select(Model)), insert/update/delete tương ứng, hoặc db.add(Model(...)) | READ cho select, còn lại WRITE. Dòng của lời gọi ngoài, symbol là thao tác SQL hoặc add |
+| P04 | db.execute(select(Model)), insert/update/delete tương ứng, hoặc db.add(Model(...)), hoặc db.add(x) khi x thỏa điều kiện biến ở dưới | READ cho select, còn lại WRITE. Dòng của lời gọi ngoài, symbol là thao tác SQL hoặc add |
 | P05 | with db.begin() hoặc async with db.begin(), truyền db trực tiếp vào lời gọi P02 theo positional hay keyword | Thêm TX_PASS tại dòng CALL |
 | P06 | db.execute(text(...)), db.execute(expr) chưa giải, model chưa rõ, getattr(...)(...), alias bị gán lại trước lời gọi hoặc import nội bộ không resolve được | UNKNOWN với symbol DYNAMIC_SQL, UNKNOWN_MODEL, DYNAMIC_CALL, SHADOWED hoặc UNRESOLVED_IMPORT tương ứng |
 | P07 | Parse lỗi | PARSE_ERROR với symbol SYNTAX hoặc ENCODING, không đưa đoạn code vào message |
 
-Hỗ trợ def và async def, await, tên session bất kỳ dạng Name, import alias trực tiếp của FastAPI và SQLAlchemy. Module Python suy từ path bỏ .py, nối bằng dấu chấm, bỏ hậu tố .__init__. Với P02, import nội bộ là import nằm dưới dir một module đã cấu hình. Import ngoài phạm vi như infra trong fixture không sinh CALL. Không truy vết xuyên callback, re-export, ORM relationship, SQL thô, chuỗi .where(), session qua object attribute, relative import hoặc DI runtime. Với P04 chưa resolve được expression phát DYNAMIC_SQL. Relative import trong vùng quét phát UNRESOLVED_IMPORT. Chỉ nhận diện P05 trong lexical scope trực tiếp, không đi vào hàm/lambda lồng. Khi biến session bị gán lại phát SHADOWED và bỏ TX_PASS. Không suy ra transaction từ Depends hay tên db.
+Hỗ trợ def và async def, await, tên session bất kỳ dạng Name, import alias trực tiếp của FastAPI và SQLAlchemy. Module Python suy từ path bỏ .py, nối bằng dấu chấm, bỏ hậu tố .__init__. Với P02, import nội bộ là import nằm dưới dir một module đã cấu hình. Import ngoài phạm vi như infra trong fixture không sinh CALL. Không truy vết xuyên callback, re-export, ORM relationship, SQL thô, chuỗi .where(), session qua object attribute, relative import hoặc DI runtime. Với P04 chưa resolve được expression phát DYNAMIC_SQL. Relative import trong vùng quét phát UNRESOLVED_IMPORT. Chỉ nhận diện P05 trong lexical scope trực tiếp, không đi vào hàm/lambda lồng. **Điều kiện biến của P04:** x được gán đúng một lần trong cùng hàm, trực tiếp từ Model(...), và phép gán đứng trước lời gọi. Tham số và gán qua nonlocal đều tính là một lần gán. Trường hợp khác phát UNKNOWN_MODEL. Bỏ qua add trên biến xác định được là set. Khi biến session bị gán lại phát SHADOWED và bỏ TX_PASS. Không suy ra transaction từ Depends hay tên db.
 
 ## 5. Chuẩn hóa và luật
 
@@ -109,3 +109,9 @@ Khởi đầu steps = [CONFIRM_BOUNDARY], tests = [CHARACTERIZATION]. Với mỗ
 | R07 | RESTORE_COVERAGE · sửa file lỗi và phạm vi | FULL_SCAN · không thiếu file |
 
 CONFIRM_BOUNDARY yêu cầu xác nhận ranh giới và mục đích tách. CHARACTERIZATION ghi hành vi cũ ở happy path, lỗi và retry. RESCAN chạy lại sau khi xử lý. DESIGN_PORT chỉ đề xuất chữ ký và chiến lược quay lại. CONTRACT kiểm tra API đúng cả khi timeout và gửi trùng. Mọi thao tác nghiệp vụ trên đây là nội dung kế hoạch do công cụ xuất ra.
+
+## 8. Sửa đổi so với bản gốc 0.1
+
+| Ngày | Mục | Thay đổi | Lý do |
+|---|---|---|---|
+| 30/12/2026 | 4, P04 | Nhận diện db.add(x) với x được gán đúng một lần từ Model(...). Không coi add trên set là ghi bảng | Đây là cách viết phổ biến. Nếu phát UNKNOWN, R06 đưa mọi module chưa bị chặn sang REVIEW |
