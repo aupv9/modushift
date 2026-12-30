@@ -9,8 +9,18 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The supported platforms: Linux amd64 and macOS arm64.
+        include:
+          - { os: ubuntu-latest, platform: Linux x86_64 }
+          - { os: macos-latest, platform: Darwin arm64 }
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     steps:
+      - name: Runner has the expected platform
+        run: test "$(uname -sm)" = "${{ matrix.platform }}"
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
@@ -28,5 +38,3 @@ jobs:
           ./bin/modushift plan --report out/scan/report.json --module inventory --out out/plan
           cmp out/scan/report.json examples/expected/report.json
           cmp out/plan/plan.json examples/expected/plan.json
-      - name: Build for macOS arm64
-        run: GOOS=darwin GOARCH=arm64 go build ./...

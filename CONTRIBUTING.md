@@ -26,6 +26,7 @@ make check
 | `make check` | Run lint, build and tests |
 | `make generate` | Regenerate code after changing `contracts/analyzer.proto` |
 | `make golden` | Rewrite `examples/expected` |
+| `make benchmark` | [Measure time and memory](benchmarks/README.md), which takes a few minutes |
 
 ## Make a change
 
@@ -39,7 +40,7 @@ Read the [architecture](docs/architecture.md) first, especially its [constraints
 
 ### Add or change a Python pattern
 
-Patterns live in `plugins/python/src/modushift_python/analyzer.py`, and name resolution in `scopes.py`. Add cases to `plugins/python/tests/test_analyzer.py` for code that should match **and** for similar code that should not. When in doubt, report an unknown.
+Patterns live in `plugins/python/src/modushift_python`: calls and sessions in `analyzer.py`, SQL statements in `statements.py`, models in `relationships.py`, and names in `scopes.py` and `project.py`. Add cases to `plugins/python/tests/test_analyzer.py` for code that should match **and** for similar code that should not. When in doubt, report an unknown.
 
 ### Change a rule
 

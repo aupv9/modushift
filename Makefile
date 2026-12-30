@@ -8,7 +8,7 @@ SAMPLE := contracts/testdata/scan_response
 # The binary looks for its analyzer in this directory next to itself.
 BUNDLE := $(CURDIR)/bin/python-fastapi/venv
 
-.PHONY: setup build generate golden lint test check
+.PHONY: setup build generate golden lint test check benchmark
 
 setup:
 	go mod download
@@ -40,3 +40,6 @@ test:
 	$(UV) run --locked pytest -q plugins/python/tests
 
 check: lint build test
+
+benchmark: build
+	$(UV) run --locked python -I benchmarks/run.py

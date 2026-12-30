@@ -1,0 +1,34 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/benchmark.yml
+      - benchmarks/**
+      - cmd/**
+      - internal/**
+      - plugins/python/src/**
+      - plugins/python/uv.lock
+      - go.mod
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.14
+      - uses: astral-sh/setup-uv@v6
+      - run: make setup build
+      - name: Measure
+        shell: bash # stops if the benchmark fails, unlike the default shell with a pipe
+        run: uv --project plugins/python run --locked python -I benchmarks/run.py | tee "$GITHUB_STEP_SUMMARY"
