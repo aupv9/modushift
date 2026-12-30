@@ -147,7 +147,7 @@ def unknown(symbol, line):
         ("db.add(order)", [unknown("UNKNOWN_MODEL", 1)]),
         ("seen = set()\nseen.add(x)\ndef f(s: set[str]):\n  s.add(x)\nd['k'].add(x)\nq.add('a')", []),
         # Database access outside P04 is reported, not lost.
-        ("self.db.execute(q)\ndb.scalars(q)\ndb.add_all(xs)\nresult.scalar()",
+        ("self.db.execute(q)\ndb.scalars(q)\ndb.add_all(xs)\nresult.scalar()\nnp.scalar(1)",
          [unknown("DYNAMIC_SQL", 1), unknown("DYNAMIC_SQL", 2), unknown("UNKNOWN_MODEL", 3)]),
         ("from inventory.models import Stock\ndb.get(Stock, 1)\ncache.get(key)", [unknown("DYNAMIC_SQL", 2)]),
     ],
@@ -420,3 +420,126 @@ def test_methods_of_another_model_are_still_unknown():
 
 def test_a_column_named_c_is_not_a_table():
     assert clauses("select(Order).where(Order.c.is_(None), Order.id == payload.c)") == [ORDER]
+
+
+def last_line(body):
+    """Return the facts of the last line of a function, without line numbers."""
+    lines = [*CHAIN_HEADER.strip().split("\n"), "async def f(db, flag, xs, given):"]
+    lines += [f"    {line}" for line in dedent(body).strip().split("\n")]
+    found = facts(CHAIN_FILES | {"orders/x.py": "\n".join(lines)}, "orders/x.py")
+    return [f[:3] for f in found if f[3] == len(lines)]
+
+
+@pytest.mark.parametrize("method", ["execute", "scalar", "scalars", "stream", "stream_scalars"])
+def test_every_statement_method(method):
+    assert last_line(f"await db.{method}(select(Order).where(Order.id == 1))") == [ORDER]
+    assert last_line(f"self.db.{method}(select(Order))") == [DYNAMIC[:3]]
+    assert last_line(f"(await db.{method}(select(Order).order_by(Stock.id))).all()") == [ORDER, READ_STOCK]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("stmt = select(Order).where(Order.id == 1)\ndb.execute(stmt)", [ORDER]),
+        ("stmt = select(Order)\ndb.scalars(stmt.where(Order.id == 1).limit(1))", [ORDER]),
+        ("stmt = select(Order)\nstmt = stmt.where(Order.id == 1)\ndb.execute(stmt)", [ORDER]),
+        ("base = select(Order)\nstmt = base.limit(1)\ndb.execute(stmt)", [ORDER]),
+        ("db.execute(stmt := select(Order))\ndb.execute(stmt)", [ORDER]),
+        ("stmt = update(Order).values(a=1)\ndb.execute(stmt)", [("WRITE", "orders", "update")]),
+        # Optional filters are included
+        ("""
+         stmt = select(Order)
+         if flag:
+             stmt = stmt.where(Order.sku == Stock.sku)
+         db.execute(stmt)
+         """, [ORDER, READ_STOCK]),
+        ("""
+         if flag:
+             stmt = select(Order)
+         else:
+             stmt = select(Stock)
+         db.execute(stmt)
+         """, [ORDER, READ_STOCK]),
+        ("""
+         stmt = select(Order)
+         for x in xs:
+             stmt = stmt.where(Order.id != x)
+         db.execute(stmt)
+         """, [ORDER]),
+        # A new statement replaces the earlier one
+        ("stmt = select(Stock)\ndb.execute(stmt)\nstmt = select(Order)\ndb.execute(stmt)", [ORDER]),
+        ("stmt = given\nstmt = select(Order)\ndb.execute(stmt)", [ORDER]),
+        ("if flag:\n  stmt = select(Stock)\n  db.execute(stmt)\nstmt = select(Order)\ndb.execute(stmt)", [ORDER]),
+        ("""
+         if flag:
+             db.execute(select(Stock))
+         else:
+             stmt = select(Order)
+             db.execute(stmt)
+         """, [ORDER]),
+        ("stmt = None\nif flag:\n  stmt = select(Order)\ndb.execute(stmt)", [ORDER]),
+        ("""
+         stmt = select(Order)
+         with suppress(ValueError):
+             stmt = select(Stock)
+         db.execute(stmt)
+         """, [ORDER, READ_STOCK]),
+        ("""
+         async with db.begin():
+             stmt = select(Order)
+             db.execute(stmt)
+         """, [ORDER]),
+        # A later assignment reaches the call through the loop
+        ("""
+         stmt = select(Order)
+         while flag:
+             flag = db.execute(stmt); stmt = select(Stock)
+         """, [ORDER, READ_STOCK]),
+        ("""
+         for x in xs:
+             stmt = select(Order); db.execute(stmt); stmt = select(Stock)
+         """, [ORDER]),
+        ("""
+         try:
+             stmt = select(Order)
+         except ValueError:
+             stmt = select(Stock)
+         db.execute(stmt)
+         """, [ORDER, READ_STOCK]),
+        ("""
+         stmt = select(Order)
+         match flag:
+             case 1:
+                 stmt = select(Stock)
+         db.execute(stmt)
+         """, [ORDER, READ_STOCK]),
+    ],
+)
+def test_statement_variables(body, expected):
+    assert last_line(body) == sorted(expected)
+
+
+@pytest.mark.parametrize(
+    ("body", "known"),
+    [
+        ("db.execute(given)", []),
+        ("given = given.where(Order.id == 1)\ndb.execute(given)", []),
+        ("stmt = build()\ndb.execute(stmt)", []),
+        ("stmt = None\ndb.execute(stmt)\ndb.execute('secret')", []),
+        ("db.execute(stmt)\nstmt = select(Order)\ndb.execute(undefined)", []),
+        ("stmt = select(Order)\ndef g():\n  db.execute(stmt)", []),
+        ("stmt = select(Order).join(Stock)\ndb.execute(stmt)", []),
+        ("stmt = select(Order).where(*given)\ndb.execute(stmt)", [ORDER]),
+        ("stmt = select(Order)\nif flag:\n  stmt = add_filters(stmt)\ndb.execute(stmt)", [ORDER]),
+        ("stmt = select(Order)\nif flag: stmt += 1\ndb.execute(stmt)", [ORDER]),
+        ("stmt = select(Order)\ndef g():\n  nonlocal stmt\n  stmt = 1\ndb.execute(stmt)", [ORDER]),
+        ("if flag and (stmt := given): pass\nelse: stmt = select(Order)\ndb.execute(stmt)", [ORDER]),
+    ],
+)
+def test_unclear_statement_variables(body, known):
+    assert last_line(body) == sorted([*known, DYNAMIC[:3]])
+
+
+def test_long_chains_of_assignments():
+    body = "stmt = select(Order)\n" + "stmt = stmt.where(Order.id != 1)\n" * 1000 + "db.execute(stmt)"
+    assert last_line(body) == [ORDER]

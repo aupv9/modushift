@@ -4,13 +4,24 @@ Nothing here imports or runs the analyzed code.
 """
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 
 # Binding kinds.
 IMPORT = "import"  # `target` is the dotted name that was imported
 FUNCTION = "function"
 CLASS = "class"
 VALUE = "value"  # any other binding, `node` is the assigned expression if simple
+
+
+class Block(NamedTuple):
+    """Code inside a function that may be skipped, or repeated if it is a loop."""
+
+    id: int
+    loop: bool = False
+
+
+Blocks = tuple[Block, ...]  # from the outermost block in
 
 
 @dataclass(frozen=True, eq=False)
@@ -20,6 +31,7 @@ class Binding:
     target: str = ""
     node: ast.AST | None = None
     annotation: ast.expr | None = None
+    blocks: Blocks | None = ()  # None if another function binds the name
 
 
 @dataclass(eq=False)
@@ -31,7 +43,10 @@ class Scope:
     nonlocals: set[str] = field(default_factory=set)
 
     def bind(self, name: str, binding: Binding) -> None:
-        self._owner(name).bindings.setdefault(name, []).append(binding)
+        owner = self._owner(name)
+        if owner is not self:
+            binding = replace(binding, blocks=None)
+        owner.bindings.setdefault(name, []).append(binding)
 
     def _owner(self, name: str) -> "Scope":
         if name in self.globals:
@@ -74,6 +89,7 @@ class CallSite:
     scope: Scope
     seq: int
     transactions: tuple[Transaction, ...]
+    blocks: Blocks
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,22 @@ def visible(scope: Scope, name: str, seq: int):
         current = current.parent
 
 
+def reaching(bindings: list[Binding], seq: int, blocks: Blocks) -> list[Binding]:
+    """Return the bindings of one scope whose value may be in effect at a place."""
+    local = [b for b in bindings if b.blocks is not None]
+    earlier = [b for b in local if b.seq < seq]
+    # The last unconditional assignment replaces everything before it.
+    certain = [b for b in earlier if b.blocks == blocks[: len(b.blocks)]]
+    start = certain[-1] if certain else None
+    found = [b for b in earlier if not start or b.seq >= start.seq]
+    for binding in local:
+        # A later assignment counts if a loop leads back here without passing `start`.
+        loops = {b for b in binding.blocks if b.loop} & set(blocks)
+        if binding.seq > seq and loops - set(start.blocks if start else ()):
+            found.append(binding)
+    return found + [b for b in bindings if b.blocks is None]
+
+
 class FileScopes(ast.NodeVisitor):
     """Collects bindings, calls, imports and decorated functions."""
 
@@ -113,6 +145,7 @@ class FileScopes(ast.NodeVisitor):
         self._scope = self.module
         self._seq = 0
         self._transactions: tuple[Transaction, ...] = ()
+        self._blocks: Blocks = ()
         self.visit(tree)
 
     def _next(self) -> int:
@@ -120,7 +153,14 @@ class FileScopes(ast.NodeVisitor):
         return self._seq
 
     def _bind(self, name: str, kind: str = VALUE, **data) -> None:
-        self._scope.bind(name, Binding(kind, self._next(), **data))
+        self._scope.bind(name, Binding(kind, self._next(), blocks=self._blocks, **data))
+
+    def _block(self, nodes, loop: bool = False) -> None:
+        """Visit nodes that may be skipped or repeated."""
+        outer = self._blocks
+        self._blocks += (Block(self._next(), loop),)
+        self._visit_all(nodes)
+        self._blocks = outer
 
     def _visit_all(self, nodes) -> None:
         for node in nodes:
@@ -183,13 +223,38 @@ class FileScopes(ast.NodeVisitor):
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
-        binding = Binding(VALUE, self._next(), node=node.value)
+        # The expression around it may skip the assignment, as in `a and (b := c)`.
+        blocks = (*self._blocks, Block(self._next()))
+        binding = Binding(VALUE, self._next(), node=node.value, blocks=blocks)
         self._scope.enclosing().bind(node.target.id, binding)
 
     def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        self._visit_all((node.iter, node.target, *node.body, *node.orelse))
+        self.visit(node.iter)
+        self._block((node.target, *node.body), loop=True)
+        self._block(node.orelse)
 
     visit_AsyncFor = visit_For
+
+    def visit_While(self, node: ast.While) -> None:
+        self._block((node.test, *node.body), loop=True)
+        self._block(node.orelse)
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        self._block(node.body)
+        self._block(node.orelse)
+
+    def visit_Try(self, node: ast.Try | ast.TryStar) -> None:
+        for nodes in (node.body, *([handler] for handler in node.handlers), node.orelse):
+            self._block(nodes)
+        self._visit_all(node.finalbody)
+
+    visit_TryStar = visit_Try
+
+    def visit_Match(self, node: ast.Match) -> None:
+        self.visit(node.subject)
+        for case in node.cases:
+            self._block((case,))
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         self._visit_all((node.type,))
@@ -222,7 +287,7 @@ class FileScopes(ast.NodeVisitor):
                     seq = self._next()
                     owner = next((s for s, _ in visible(self._scope, session, seq)), None)
                     self._transactions += (Transaction(session, seq, owner),)
-        self._visit_all(node.body)
+        self._block(node.body)  # a context manager may swallow an exception halfway
         self._transactions = outer
 
     visit_AsyncWith = visit_With
@@ -231,17 +296,18 @@ class FileScopes(ast.NodeVisitor):
 
     def _nested(self, kind: str, nodes, arguments: ast.arguments | None = None) -> None:
         """Visit nodes in a new scope. Its transactions do not leak in or out."""
-        outer, transactions = self._scope, self._transactions
+        outer, transactions, blocks = self._scope, self._transactions, self._blocks
         self._scope = Scope(kind, outer)
         if kind != "comprehension":
             self._transactions = ()
+            self._blocks = ()
         if arguments:
             a = arguments
             for arg in (*a.posonlyargs, *a.args, a.vararg, *a.kwonlyargs, a.kwarg):
                 if arg:
                     self._bind(arg.arg, annotation=arg.annotation)
         self._visit_all(nodes)
-        self._scope, self._transactions = outer, transactions
+        self._scope, self._transactions, self._blocks = outer, transactions, blocks
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._visit_all(node.decorator_list)
@@ -275,4 +341,6 @@ class FileScopes(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
-        self.calls.append(CallSite(node, self._scope, self._next(), self._transactions))
+        self.calls.append(
+            CallSite(node, self._scope, self._next(), self._transactions, self._blocks)
+        )

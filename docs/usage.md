@@ -104,6 +104,8 @@ The analyzer recognizes these patterns:
 - Models with a literal `__tablename__`
 - `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
 - Clauses chained to these statements: `where`, `filter`, `filter_by`, `having`, `order_by`, `group_by`, `distinct`, `limit`, `offset`, `values`, `returning` and `with_for_update`. Columns of other models in a clause count as reads of their tables
+- The same statements passed to `scalar`, `scalars`, `stream` or `stream_scalars`
+- Statements stored in a variable of the same function, including `stmt = stmt.where(...)`. Every assignment that may reach the call counts, so tables from all branches are reported
 - `db.add(order)`, if the same function assigns `order` exactly once, directly from `Order(...)`
 - `with db.begin()` and `async with db.begin()`
 
@@ -113,8 +115,9 @@ These are reported as unknown (R06):
 - Joins, loader options, subqueries, aliases and `text(...)`
 - Clauses with a condition that was built elsewhere, such as `where(condition)` or `where(*conditions)`
 - Relationship checks with `any(...)` or `has(...)`
-- Statements stored in a variable or selecting single columns, such as `select(Order.id)`
-- Other session methods, such as `db.scalars(...)`
+- Statements selecting single columns, such as `select(Order.id)`
+- Statements that come from a parameter, a function call, or a variable outside the function
+- Other session methods, such as `db.get(Order, id)` or `db.add_all(...)`
 - Raw SQL, and sessions stored on an object, such as `self.db.execute(...)`
 - Relative imports, star imports and calls through a re-export
 - Calls to a class with methods that belongs to another module

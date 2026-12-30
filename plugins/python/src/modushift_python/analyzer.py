@@ -10,7 +10,6 @@ import sys
 import warnings
 from dataclasses import dataclass
 
-from modushift_python.clauses import Clauses, split_chain
 from modushift_python.project import Export, Project, prefixes
 from modushift_python.scopes import (
     CLASS,
@@ -23,6 +22,7 @@ from modushift_python.scopes import (
     Scope,
     visible,
 )
+from modushift_python.statements import Statement
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 TABLE = re.compile(r"[a-z][a-z0-9_]{0,62}")
@@ -34,16 +34,11 @@ ROUTERS = {
     "fastapi.applications.FastAPI",
     "fastapi.routing.APIRouter",
 }
-STATEMENTS = {
-    f"{package}.{name}": name
-    for package in ("sqlalchemy", "sqlalchemy.future", "sqlalchemy.sql", "sqlalchemy.sql.expression")
-    for name in ("select", "insert", "update", "delete")
-}
+STATEMENT_METHODS = {"execute", "scalar", "scalars", "stream", "stream_scalars"}
 # Session methods outside P04 that still reach the database. They are reported
 # as UNKNOWN so that the access is not silently lost.
-STATEMENT_METHODS = {"scalar", "scalars", "stream", "stream_scalars"}
 MODEL_METHODS = {"get", "get_one", "merge", "query"}
-SESSION_METHODS = {"execute", "add", "add_all"} | STATEMENT_METHODS | MODEL_METHODS
+SESSION_METHODS = {"add", "add_all"} | STATEMENT_METHODS | MODEL_METHODS
 
 SET_TYPES = {"set", "frozenset", "Set", "MutableSet"}
 
@@ -203,11 +198,7 @@ class _FileAnalyzer:
 
     def _table(self, expr: ast.expr, scope: Scope, seq: int) -> str:
         """Return the table of a mapped class, or an empty string (P03)."""
-        dotted, _ = self._resolve(expr, scope, seq)
-        if not dotted or not self.project.module_of(dotted):
-            return ""
-        export = self.project.lookup(dotted)
-        return export.table if export else ""
+        return self.project.table_of(self._resolve(expr, scope, seq)[0])
 
     # Imports
 
@@ -313,7 +304,9 @@ class _FileAnalyzer:
         if argument is None:
             return
         by_name = isinstance(func.value, ast.Name)
-        if func.attr == "execute":
+        if func.attr in STATEMENT_METHODS:
+            if func.attr != "execute" and isinstance(argument, ast.Constant):
+                return  # not a session, as in `np.scalar(1)`
             if by_name:
                 self._execute(site, argument)
             else:
@@ -330,37 +323,21 @@ class _FileAnalyzer:
                 self._unknown("UNKNOWN_MODEL", line)
         elif func.attr == "add_all":
             self._unknown("UNKNOWN_MODEL", line)
-        elif func.attr in STATEMENT_METHODS:
-            if not isinstance(argument, ast.Constant):
-                self._unknown("DYNAMIC_SQL", line)
         else:
             model = argument.func if isinstance(argument, ast.Call) else argument
             if self._table(model, site.scope, site.seq):
                 self._unknown("DYNAMIC_SQL", line)
 
-    def _execute(self, site: CallSite, statement: ast.expr) -> None:
+    def _execute(self, site: CallSite, argument: ast.expr) -> None:
         line = site.node.lineno
-        base, chain = split_chain(statement)
-        operation = None
-        if isinstance(base, ast.Call):
-            dotted, _ = self._resolve(base.func, site.scope, site.seq)
-            operation = STATEMENTS.get(dotted or "")
-        if not operation:
-            self._unknown("DYNAMIC_SQL", line)
-            return
-        tables = [self._table(argument, site.scope, site.seq) for argument in base.args]
-        if not tables or not all(tables):
-            self._unknown("UNKNOWN_MODEL", line)
-        for table in filter(None, tables):
+        statement = Statement(self.project, self._resolve)
+        statement.add(argument, site.scope, site.seq, site.blocks)
+        for operation, table in sorted(statement.operations):
             self._emit("READ" if operation == "select" else "WRITE", table, operation, line)
-
-        clauses = Clauses(self.project, self._resolve, site.scope, site.seq)
-        for clause in chain:
-            clauses.add(clause)
-        for table in sorted(clauses.tables - set(tables)):
+        for table in sorted(statement.extra_tables()):
             self._emit("READ", table, "select", line)
-        if clauses.unclear:
-            self._unknown("DYNAMIC_SQL", line)
+        for symbol in sorted(statement.unknown):
+            self._unknown(symbol, line)
 
     def _is_set(self, receiver: ast.Name, site: CallSite) -> bool:
         """Tell `seen.add(item)` on a set apart from `session.add(item)`."""

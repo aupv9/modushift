@@ -159,6 +159,8 @@ func TestPOSVariants(t *testing.T) {
 	const ordersWritesStock = "from sqlalchemy import update\nfrom inventory.models import Stock\ndef f(db):\n    db.execute(update(Stock))\n"
 	const addVariable = "from orders.models import Order\ndef f(db):\n    order = Order()\n    order.sku = 'a'\n    db.add(order)\n"
 	const addParameter = "def f(db, order):\n    db.add(order)\n"
+	const statementVariable = "from sqlalchemy import select\nfrom orders.models import Order\ndef f(db, flag):\n" +
+		"    stmt = select(Order)\n    if flag:\n        stmt = stmt.where(Order.id == 1)\n    return db.scalars(stmt).all()\n"
 	statuses := func(inventory, notify, orders string) map[string]string {
 		return map[string]string{"inventory": inventory, "notify": notify, "orders": orders}
 	}
@@ -178,6 +180,8 @@ func TestPOSVariants(t *testing.T) {
 		{"unused import", map[string]string{"orders/extra.py": "from inventory.models import Stock\n"}, nil, 0, "",
 			statuses("REVIEW", "CANDIDATE", "REVIEW")},
 		{"model in a variable", map[string]string{"orders/extra.py": addVariable}, nil, 0, "",
+			statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"statement in a variable", map[string]string{"orders/extra.py": statementVariable}, nil, 0, "",
 			statuses("REVIEW", "CANDIDATE", "REVIEW")},
 		{"unknown model", map[string]string{"orders/extra.py": addParameter}, nil, 0, "",
 			statuses("REVIEW", "REVIEW", "REVIEW")},

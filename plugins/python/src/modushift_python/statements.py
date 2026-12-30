@@ -1,4 +1,4 @@
-"""Finds the tables that the clauses of a SQLAlchemy statement refer to (P04).
+"""Finds the tables that a SQLAlchemy statement uses (P04).
 
 A clause such as `.where(Order.sku == Stock.sku)` can read more tables than the
 statement names. Clauses are therefore checked completely: anything that might
@@ -11,7 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from modushift_python.project import Project
-from modushift_python.scopes import IMPORT, VALUE, Scope, visible
+from modushift_python.scopes import IMPORT, VALUE, Binding, Blocks, Scope, reaching, visible
+
+OPERATIONS = {
+    f"{package}.{name}": name
+    for package in ("sqlalchemy", "sqlalchemy.future", "sqlalchemy.sql", "sqlalchemy.sql.expression")
+    for name in ("select", "insert", "update", "delete")
+}
 
 # Methods whose arguments decide which rows or columns are used. An argument
 # without a model may be a condition that was built elsewhere.
@@ -43,17 +49,93 @@ Resolve = Callable[[ast.expr, Scope, int], tuple[str | None, bool]]
 
 
 def split_chain(statement: ast.expr) -> tuple[ast.expr, list[ast.Call]]:
-    """Split `select(X).where(...)` into `select(X)` and its clause calls."""
+    """Split `select(X).where(...)` into `select(X)` and its clause calls.
+
+    The first part may also be a variable, as in `statement.where(...)`.
+    """
     clauses: list[ast.Call] = []
     while (
         isinstance(statement, ast.Call)
         and isinstance(statement.func, ast.Attribute)
         and statement.func.attr in CLAUSE_METHODS
-        and isinstance(statement.func.value, ast.Call)
+        and isinstance(statement.func.value, ast.Call | ast.Name)
     ):
         clauses.append(statement)
         statement = statement.func.value
     return statement, clauses
+
+
+@dataclass
+class Statement:
+    """Collects what a statement may do, over all assignments that can reach it."""
+
+    project: Project
+    resolve: Resolve
+    operations: set[tuple[str, str]] = field(default_factory=set)  # (operation, table)
+    clause_tables: set[str] = field(default_factory=set)
+    unknown: set[str] = field(default_factory=set)
+    _recognized: bool = False
+    _seen: set[Binding] = field(default_factory=set)
+
+    def extra_tables(self) -> set[str]:
+        """Return the tables that only clauses refer to.
+
+        Without a recognized operation they might be written instead of read.
+        """
+        if not self._recognized:
+            return set()
+        return self.clause_tables - {table for _, table in self.operations}
+
+    def add(self, expr: ast.expr, scope: Scope, seq: int, blocks: Blocks) -> None:
+        # A list instead of recursion: statements can be extended many times.
+        pending = [(expr, scope, seq, blocks)]
+        while pending:
+            expr, scope, seq, blocks = pending.pop()
+            base, chain = split_chain(expr)
+            if isinstance(base, ast.Name):
+                pending += self._assignments(base.id, scope, seq, blocks)
+            elif not self._operation(base, scope, seq):
+                self.unknown.add("DYNAMIC_SQL")
+                continue
+            clauses = Clauses(self.project, self.resolve, scope, seq)
+            for clause in chain:
+                clauses.add(clause)
+            self.clause_tables |= clauses.tables
+            if clauses.unclear:
+                self.unknown.add("DYNAMIC_SQL")
+
+    def _operation(self, base: ast.expr, scope: Scope, seq: int) -> bool:
+        """Record `select(Model)` and its siblings. Return False for anything else."""
+        if not isinstance(base, ast.Call):
+            return False
+        operation = OPERATIONS.get(self.resolve(base.func, scope, seq)[0] or "")
+        if not operation:
+            return False
+        self._recognized = True
+        tables = [self.project.table_of(self.resolve(a, scope, seq)[0]) for a in base.args]
+        if not tables or not all(tables):
+            self.unknown.add("UNKNOWN_MODEL")
+        self.operations |= {(operation, table) for table in tables if table}
+        return True
+
+    def _assignments(self, name: str, scope: Scope, seq: int, blocks: Blocks) -> list:
+        """Return the values that a variable of the same function may hold."""
+        owner, _ = next(visible(scope, name, seq), (None, []))
+        found = []
+        if owner is not None and owner is scope.enclosing():
+            found = reaching(owner.bindings[name], seq, blocks)
+        values = []
+        for binding in found:
+            if isinstance(binding.node, ast.Constant) and binding.node.value is None:
+                continue  # a placeholder, executing it would fail
+            if binding.blocks is None or not isinstance(binding.node, ast.expr):
+                self.unknown.add("DYNAMIC_SQL")
+            elif binding not in self._seen:
+                self._seen.add(binding)
+                values.append((binding.node, owner, binding.seq, binding.blocks))
+        if not found:
+            self.unknown.add("DYNAMIC_SQL")
+        return values
 
 
 @dataclass

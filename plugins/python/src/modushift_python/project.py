@@ -42,6 +42,11 @@ class Project:
                 return None if rest else Export("module")
         return None
 
+    def table_of(self, dotted: str | None) -> str:
+        """Return the table of a mapped class, or an empty string (P03)."""
+        export = self.lookup(dotted) if dotted and self.module_of(dotted) else None
+        return export.table if export else ""
+
     def class_of(self, dotted: str) -> tuple[Export, list[str]] | None:
         """Split `module.Class.a.b` into the class and its attributes."""
         for prefix in prefixes(dotted):
