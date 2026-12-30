@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a pattern, rule or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you want to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should ModuShift do?
+      description: For a new code pattern, include an example that should match and one that should not.
+    validations:
+      required: true

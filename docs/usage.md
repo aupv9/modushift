@@ -1,0 +1,123 @@
+# Usage guide
+
+## Configuration
+
+The configuration is a JSON file with exactly four fields:
+
+```json
+{
+  "schema": 1,
+  "stack": "fastapi-sqlalchemy",
+  "modules": { "orders": "app/orders", "inventory": "app/inventory" },
+  "owners": { "orders": "orders", "stock": "inventory" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | Always `1` |
+| `stack` | Always `fastapi-sqlalchemy` |
+| `modules` | Maps a module ID to its directory, relative to `--root`. Directories must exist and must not overlap |
+| `owners` | Maps a table name to the module that owns it. It may be empty; tables without an owner are reported by R05 |
+
+Module IDs and table names use lowercase letters, digits and underscores, and start with a letter. They are at most 63 characters long.
+
+Set `--root` to the directory your Python imports start from. If the code says `from app.inventory import ...`, the root is the directory that contains `app`.
+
+Only `.py` files inside module directories are read. `.git`, `.venv`, `__pycache__` and `node_modules` are skipped. Symlinks, special files and files with several hard links inside a module directory are rejected.
+
+| Limit | Value |
+|---|---|
+| Modules | 256 |
+| Owned tables | 4096 |
+| Source files | 10,000 |
+| Size of one file | 1 MiB |
+| Total source size | 32 MiB |
+
+## Commands
+
+```text
+modushift version
+modushift scan --root DIR --config FILE --out NEW_DIR [--fail-on blocker] [--timeout 120]
+modushift plan --report FILE --module ID --out NEW_DIR
+```
+
+- `scan` writes `report.json` and `report.md`.
+- `plan` writes `plan.json` and `plan.md` for one module. It needs only the report, not the source code.
+- `--out` must not exist yet, but its parent directory must. For `scan` it must be outside `--root`. The path must not contain symlinks; on macOS that excludes `/tmp`.
+- `--timeout` limits the analyzer, in seconds from 1 to 600.
+
+`plan` recomputes every conclusion from the facts in the report and rejects a report that does not match. This checks consistency, not where the report came from.
+
+## Module statuses
+
+| Status | Meaning |
+|---|---|
+| `BLOCKED` | Something must change before the module can be extracted |
+| `REVIEW` | A person has to check something first |
+| `CANDIDATE` | No obstacle was found within the supported patterns |
+
+Candidates are listed in the order to examine them: modules with fewer call neighbors come first.
+
+## Rules
+
+| Rule | Condition | Level | Affected modules |
+|---|---|---|---|
+| R01 | Modules call each other in a cycle | `BLOCKED` | The cycle |
+| R02 | A module writes to a table it does not own | `BLOCKED` | The writers and the owner |
+| R03 | Several modules write to one table | `BLOCKED` | All writers |
+| R04 | A session is passed to another module inside `with db.begin()` | `REVIEW` | Both modules |
+| R05 | A table has no owner, or is read by a module that does not own it | `REVIEW` | The modules that access it, and the owner |
+| R06 | A call, model, import or SQL statement cannot be resolved | `REVIEW` | All modules |
+| R07 | A file cannot be parsed, or a module has no Python files | `REVIEW` | All modules |
+
+R06 and R07 affect every module because the missing information could hide a dependency on any of them.
+
+## Exit codes
+
+| Code | Name on stderr | Meaning |
+|---|---|---|
+| 0 | | Success, even if modules are blocked |
+| 1 | `POLICY_BLOCKER` | A module is blocked and `--fail-on blocker` was given |
+| 2 | `INVALID_INPUT` | Bad arguments, configuration, sources or report |
+| 3 | `EXEC_ERROR` | The analyzer failed, timed out or was canceled, or output could not be written |
+| 4 | `PARTIAL` | Some files could not be parsed or a module is empty |
+
+Codes 1 and 4 still produce a report. Code 4 takes priority over code 1.
+
+## Continuous integration
+
+Run the scan on a clean checkout and keep the report as a build artifact:
+
+```sh
+modushift scan --root . --config modushift.json --out ../modushift-report --fail-on blocker
+```
+
+`--out` is outside the checkout here because it must not be inside `--root`. Reports contain module, table and function names, so treat them as internal information.
+
+## Limitations
+
+The analyzer recognizes these patterns:
+
+- FastAPI routes declared on a module-level `APIRouter()` or `FastAPI()` with a literal path
+- Calls to top-level functions of another module, through any import alias
+- Models with a literal `__tablename__`
+- `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
+- `with db.begin()` and `async with db.begin()`
+
+These are reported as unknown (R06):
+
+- `db.add(order)`, where the model was built earlier and stored in a variable
+- Statements with a chained method, such as `select(Model).where(...)`
+- Raw SQL, and sessions stored on an object, such as `self.db.execute(...)`
+- Relative imports, star imports and calls through a re-export
+- Calls to a class with methods that belongs to another module
+- Aliases that are reassigned before they are used
+
+These are not detected at all:
+
+- Functions passed as callbacks, including `Depends(...)`
+- Accesses caused by ORM relationships, and dependency injection at run time
+- Database access through other libraries
+
+Because one unknown puts every module that is not blocked into `REVIEW`, projects that rely on these patterns will show few candidates.
