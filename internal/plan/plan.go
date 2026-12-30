@@ -32,28 +32,28 @@ type item struct{ code, text string }
 
 // checklist holds the step and test added by each rule (TSD section 7).
 var checklist = map[string]struct{ step, test item }{
-	"R01": {item{"BREAK_CYCLE", "Thay một phụ thuộc trong vòng bằng port hoặc event đã review."},
-		item{"NO_CYCLE", "Vòng gọi giữa các module biến mất."}},
-	"R02": {item{"ROUTE_TO_OWNER", "Chuyển lệnh ghi qua module owner của bảng."},
-		item{"OWNER_WRITE", "Không còn module nào ngoài owner ghi bảng."}},
-	"R03": {item{"SINGLE_WRITER", "Thống nhất một nơi duy nhất ghi bảng."},
-		item{"CONCURRENT_WRITE", "Retry không gây ghi lặp."}},
-	"R04": {item{"TRACE_TRANSACTION", "Kiểm tra callee, thời điểm commit và cách bù trừ."},
-		item{"ROLLBACK", "Gây lỗi sau bước thứ hai rồi so trạng thái hai bảng."}},
-	"R05": {item{"CONFIRM_DATA_ACCESS", "Xác nhận chủ bảng và API đọc dữ liệu."},
-		item{"DATA_CONTRACT", "Kết quả đọc qua API tương đương kết quả cũ."}},
-	"R06": {item{"RESOLVE_DYNAMIC", "Làm rõ symbol hoặc SQL động."},
-		item{"RESOLUTION", "Fixture mới xác định được đích."}},
-	"R07": {item{"RESTORE_COVERAGE", "Sửa file lỗi và phạm vi module."},
-		item{"FULL_SCAN", "Quét lại không thiếu file."}},
+	"R01": {item{"BREAK_CYCLE", "Replace one dependency in the cycle with a reviewed port or event."},
+		item{"NO_CYCLE", "The call cycle is gone."}},
+	"R02": {item{"ROUTE_TO_OWNER", "Route the write through the module that owns the table."},
+		item{"OWNER_WRITE", "No module other than the owner writes to the table."}},
+	"R03": {item{"SINGLE_WRITER", "Agree on a single place that writes to the table."},
+		item{"CONCURRENT_WRITE", "Retries do not write twice."}},
+	"R04": {item{"TRACE_TRANSACTION", "Check the callee, when it commits and how to compensate."},
+		item{"ROLLBACK", "Fail after the second step, then compare the state of both tables."}},
+	"R05": {item{"CONFIRM_DATA_ACCESS", "Confirm who owns the table and which API serves the reads."},
+		item{"DATA_CONTRACT", "Reads through the API return the same results as before."}},
+	"R06": {item{"RESOLVE_DYNAMIC", "Clarify the dynamic symbols or SQL."},
+		item{"RESOLUTION", "The target can be resolved in a new fixture."}},
+	"R07": {item{"RESTORE_COVERAGE", "Fix the broken files and the module coverage."},
+		item{"FULL_SCAN", "A new scan covers every file."}},
 }
 
 var (
-	confirmBoundary  = item{"CONFIRM_BOUNDARY", "Xác nhận ranh giới module và mục đích tách."}
-	rescan           = item{"RESCAN", "Quét lại sau khi xử lý các mục trên."}
-	designPort       = item{"DESIGN_PORT", "Đề xuất chữ ký port và chiến lược quay lại. Chưa sửa code."}
-	characterization = item{"CHARACTERIZATION", "Ghi lại hành vi hiện tại ở happy path, khi lỗi và khi retry."}
-	contractTest     = item{"CONTRACT", "API đúng cả khi timeout và khi request bị gửi trùng."}
+	confirmBoundary  = item{"CONFIRM_BOUNDARY", "Confirm the module boundary and the reason for extracting it."}
+	rescan           = item{"RESCAN", "Scan again after resolving the items above."}
+	designPort       = item{"DESIGN_PORT", "Propose the port signature and a way back. Do not change code yet."}
+	characterization = item{"CHARACTERIZATION", "Record the current behavior on success, on failure and on retry."}
+	contractTest     = item{"CONTRACT", "The API stays correct after timeouts and duplicate requests."}
 )
 
 // descriptions maps every step and test code to its explanation.
@@ -122,35 +122,35 @@ func tables(r *report.Report, module string, kind graph.Kind) []string {
 // Markdown renders the plan with the evidence from its report.
 func (p *Plan) Markdown(r *report.Report) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "# Kế hoạch cho module `%s`\n\n", p.Module)
-	b.WriteString("**Bắt buộc review thủ công trước khi extraction.** Kế hoạch này không tạo patch và không sửa mã nguồn.\n\n")
+	fmt.Fprintf(&b, "# Plan for module `%s`\n\n", p.Module)
+	b.WriteString("**A manual review is required before extraction.** This plan does not create a patch or change source code.\n\n")
 	if p.Partial {
-		b.WriteString("**Báo cáo nguồn chỉ là một phần:** phạm vi quét bị thiếu, các phụ thuộc dưới đây có thể chưa đủ.\n\n")
+		b.WriteString("**Based on a partial report:** some of the code was not covered, so the dependencies below may be incomplete.\n\n")
 	}
-	fmt.Fprintf(&b, "- Trạng thái: %s\n", p.Status)
-	fmt.Fprintf(&b, "- Module gọi tới: %s\n", report.CodeList(p.Incoming))
-	fmt.Fprintf(&b, "- Module được gọi: %s\n", report.CodeList(p.Outgoing))
-	fmt.Fprintf(&b, "- Bảng đọc: %s\n", report.CodeList(p.ReadTables))
-	fmt.Fprintf(&b, "- Bảng ghi: %s\n", report.CodeList(p.WriteTables))
-	fmt.Fprintf(&b, "- Fingerprint chép từ báo cáo, chưa đối chiếu với mã nguồn: `%s`\n", p.Fingerprint)
+	fmt.Fprintf(&b, "- Status: %s\n", p.Status)
+	fmt.Fprintf(&b, "- Called by: %s\n", report.CodeList(p.Incoming))
+	fmt.Fprintf(&b, "- Calls: %s\n", report.CodeList(p.Outgoing))
+	fmt.Fprintf(&b, "- Tables read: %s\n", report.CodeList(p.ReadTables))
+	fmt.Fprintf(&b, "- Tables written: %s\n", report.CodeList(p.WriteTables))
+	fmt.Fprintf(&b, "- Fingerprint, copied from the report and not checked against the source: `%s`\n", p.Fingerprint)
 
-	b.WriteString("\n## Các bước\n\n")
+	b.WriteString("\n## Steps\n\n")
 	for i, code := range p.Steps {
 		fmt.Fprintf(&b, "%d. **%s:** %s\n", i+1, code, descriptions[code])
 	}
-	b.WriteString("\n## Kiểm thử\n\n")
+	b.WriteString("\n## Tests\n\n")
 	for _, code := range p.Tests {
 		fmt.Fprintf(&b, "- **%s:** %s\n", code, descriptions[code])
 	}
 
-	b.WriteString("\n## Phát hiện liên quan\n")
+	b.WriteString("\n## Related findings\n")
 	if len(p.FindingIndexes) == 0 {
-		b.WriteString("\nKhông có phát hiện.\n")
+		b.WriteString("\nNo findings.\n")
 	}
 	for _, i := range p.FindingIndexes {
 		b.WriteString("\n")
 		r.WriteFinding(&b, i)
 	}
-	b.WriteString("\n## Giới hạn\n\n" + report.Limitations + "\n")
+	b.WriteString("\n## Limitations\n\n" + report.Limitations + "\n")
 	return b.Bytes()
 }

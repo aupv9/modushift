@@ -27,7 +27,6 @@ Parts of the original specification package are not in this repository. These fi
 3. **Classes of other modules.** The TSD defines calls only for top-level functions. Calling a class that has methods, such as `InventoryService(db)`, is reported as unknown so that the dependency is not lost. Classes without methods and mapped models are ignored.
 4. **Database access outside the specified patterns.** `self.db.execute(...)`, `db.scalars(...)`, `db.add_all(...)`, `db.get(Model, ...)` and similar calls are reported as unknown.
 
-## Open questions
+## Open question
 
-- **Should `db.add(order)` be resolved when `order = Order(...)` is assigned once?** The TSD treats it as unknown. The pattern is common, so many real projects will show no candidates.
-- **Should Markdown reports be available in English?** They are currently written in Vietnamese only.
+**Should `db.add(order)` be resolved when `order = Order(...)` is assigned once?** The TSD treats it as unknown. The pattern is common, so many real projects will show no candidates.

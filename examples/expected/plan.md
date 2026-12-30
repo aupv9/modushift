@@ -1,35 +1,35 @@
-# Kế hoạch cho module `inventory`
+# Plan for module `inventory`
 
-**Bắt buộc review thủ công trước khi extraction.** Kế hoạch này không tạo patch và không sửa mã nguồn.
+**A manual review is required before extraction.** This plan does not create a patch or change source code.
 
-- Trạng thái: REVIEW
-- Module gọi tới: `orders`
-- Module được gọi: không có
-- Bảng đọc: không có
-- Bảng ghi: `stock`
-- Fingerprint chép từ báo cáo, chưa đối chiếu với mã nguồn: `98b137938a728026fe2e48b01a01d3723820bb65d503fe92b97f01ff0e68f60e`
+- Status: REVIEW
+- Called by: `orders`
+- Calls: none
+- Tables read: none
+- Tables written: `stock`
+- Fingerprint, copied from the report and not checked against the source: `98b137938a728026fe2e48b01a01d3723820bb65d503fe92b97f01ff0e68f60e`
 
-## Các bước
+## Steps
 
-1. **CONFIRM_BOUNDARY:** Xác nhận ranh giới module và mục đích tách.
-2. **TRACE_TRANSACTION:** Kiểm tra callee, thời điểm commit và cách bù trừ.
-3. **RESCAN:** Quét lại sau khi xử lý các mục trên.
+1. **CONFIRM_BOUNDARY:** Confirm the module boundary and the reason for extracting it.
+2. **TRACE_TRANSACTION:** Check the callee, when it commits and how to compensate.
+3. **RESCAN:** Scan again after resolving the items above.
 
-## Kiểm thử
+## Tests
 
-- **CHARACTERIZATION:** Ghi lại hành vi hiện tại ở happy path, khi lỗi và khi retry.
-- **ROLLBACK:** Gây lỗi sau bước thứ hai rồi so trạng thái hai bảng.
+- **CHARACTERIZATION:** Record the current behavior on success, on failure and on retry.
+- **ROLLBACK:** Fail after the second step, then compare the state of both tables.
 
-## Phát hiện liên quan
+## Related findings
 
 ### R04 · REVIEW · `orders->inventory`
 
-- Module: `inventory`, `orders`
-- Lý do: Session được truyền sang module khác bên trong khối transaction. Chưa xác minh hai bên có cùng commit hay không.
-- Việc cần làm: Kiểm tra callee có dùng session đó và có commit riêng hay không, rồi xác định cách hoàn tác.
-- Bằng chứng:
+- Modules: `inventory`, `orders`
+- Reason: A session is passed to another module inside a transaction block. Whether both sides commit together has not been verified.
+- Action: Check whether the callee uses that session or commits on its own, then decide how to undo the work.
+- Evidence:
   - `orders/router.py:14` TX_PASS `orders` → `inventory` (`reserve`)
 
-## Giới hạn
+## Limitations
 
-Kết quả dựa trên phân tích tĩnh. Công cụ không theo dõi callback, re-export, quan hệ ORM, SQL thô, chuỗi `.where()`, session qua thuộc tính đối tượng, relative import và dependency injection lúc chạy. `CANDIDATE` chỉ có nghĩa là chưa phát hiện trở ngại trong phạm vi hỗ trợ.
+These results come from static analysis. The tool does not follow callbacks, re-exports, ORM relationships, raw SQL, `.where()` chains, sessions stored on objects, relative imports or run-time dependency injection. `CANDIDATE` only means that no obstacle was found within the supported patterns.

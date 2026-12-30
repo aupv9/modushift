@@ -43,7 +43,7 @@ The scan gives each module a status:
 | `notify` | `CANDIDATE` | No obstacle found, so look at this one first |
 | `orders` | `REVIEW` | Passes the session at `orders/router.py:14` |
 
-Read the full output in [`examples/expected`](examples/expected). The Markdown reports are currently written in Vietnamese; the JSON uses language-neutral codes.
+Read the full output in [`examples/expected`](examples/expected).
 
 ## Scan your own project
 

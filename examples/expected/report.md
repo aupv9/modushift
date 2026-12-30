@@ -1,36 +1,36 @@
-# Báo cáo ModuShift
+# ModuShift report
 
-- Số file: 5
-- Số file lỗi: 0
-- Số module: 3
-- Số endpoint: 2
-- Module rỗng: không có
-- Phiên bản: core 0.1.0, luật 0.1.0, analyzer `python-fastapi` 0.1.0
+- Files: 5
+- Files with errors: 0
+- Modules: 3
+- Endpoints: 2
+- Empty modules: none
+- Versions: core 0.1.0, rules 0.1.0, analyzer `python-fastapi` 0.1.0
 - Fingerprint: `98b137938a728026fe2e48b01a01d3723820bb65d503fe92b97f01ff0e68f60e`
 
-## Thứ tự khảo sát
+## Order of examination
 
 1. `notify`
 
-## Trạng thái module
+## Module statuses
 
-| Module | Trạng thái |
+| Module | Status |
 |---|---|
 | `inventory` | REVIEW |
 | `notify` | CANDIDATE |
 | `orders` | REVIEW |
 
-## Phát hiện
+## Findings
 
 ### R04 · REVIEW · `orders->inventory`
 
-- Module: `inventory`, `orders`
-- Lý do: Session được truyền sang module khác bên trong khối transaction. Chưa xác minh hai bên có cùng commit hay không.
-- Việc cần làm: Kiểm tra callee có dùng session đó và có commit riêng hay không, rồi xác định cách hoàn tác.
-- Bằng chứng:
+- Modules: `inventory`, `orders`
+- Reason: A session is passed to another module inside a transaction block. Whether both sides commit together has not been verified.
+- Action: Check whether the callee uses that session or commits on its own, then decide how to undo the work.
+- Evidence:
   - `orders/router.py:14` TX_PASS `orders` → `inventory` (`reserve`)
 
-## Dữ kiện
+## Facts
 
 - `inventory/service.py:7` WRITE `inventory` → `stock` (`update`)
 - `notify/router.py:6` ENDPOINT `notify` → `POST` (`send_notification`)
@@ -39,6 +39,6 @@
 - `orders/router.py:14` CALL `orders` → `inventory` (`reserve`)
 - `orders/router.py:14` TX_PASS `orders` → `inventory` (`reserve`)
 
-## Giới hạn
+## Limitations
 
-Kết quả dựa trên phân tích tĩnh. Công cụ không theo dõi callback, re-export, quan hệ ORM, SQL thô, chuỗi `.where()`, session qua thuộc tính đối tượng, relative import và dependency injection lúc chạy. `CANDIDATE` chỉ có nghĩa là chưa phát hiện trở ngại trong phạm vi hỗ trợ.
+These results come from static analysis. The tool does not follow callbacks, re-exports, ORM relationships, raw SQL, `.where()` chains, sessions stored on objects, relative imports or run-time dependency injection. `CANDIDATE` only means that no obstacle was found within the supported patterns.
