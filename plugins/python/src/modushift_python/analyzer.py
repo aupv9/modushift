@@ -8,6 +8,7 @@ import ast
 import re
 import sys
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from modushift_python.project import Export, Project, prefixes
@@ -123,7 +124,8 @@ def _export(bindings: list[Binding]) -> Export:
         methods = any(isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) for n in body)
         return Export(CLASS, _table_name(body), methods, _is_enum(bindings[0].node))
     # Several definitions of one function are overloads or platform variants.
-    return Export(kinds.pop() if len(kinds) == 1 and kinds != {CLASS} else VALUE)
+    kind = kinds.pop() if len(kinds) == 1 and kinds != {CLASS} else VALUE
+    return Export(kind, targets=frozenset(b.target for b in bindings if b.kind == IMPORT))
 
 
 def _is_enum(node: ast.ClassDef) -> bool:
@@ -170,14 +172,17 @@ class _FileAnalyzer:
 
     def _resolve(self, expr: ast.expr, scope: Scope, seq: int) -> tuple[str | None, bool]:
         """Return the dotted name of an expression, and whether an alias of
-        another module may have been rebound so that the name is uncertain."""
+        another module may have been rebound so that the name is uncertain.
+
+        The name is the one that the defining file uses, behind any re-exports.
+        """
         attributes: list[str] = []
         while isinstance(expr, ast.Attribute):
             attributes.append(expr.attr)
             expr = expr.value
         if not isinstance(expr, ast.Name):
             return None, False
-        suffix = "".join(f".{a}" for a in reversed(attributes))
+        attributes.reverse()
         layers = list(visible(scope, expr.id, seq))
         if not layers:
             return None, False
@@ -185,13 +190,17 @@ class _FileAnalyzer:
         owner, bindings = layers[0]
         targets = {self._binding_target(expr.id, owner, b) for b in bindings}
         if len(targets) == 1 and (target := targets.pop()):
-            return target + suffix, False
+            return self.project.resolve(target, attributes), False
         shadowed = any(
-            b.kind == IMPORT and self.project.module_of(b.target + suffix) not in (None, self.module)
+            b.kind == IMPORT and self._may_be_foreign(b.target, attributes)
             for _, layer in layers
             for b in layer
         )
         return None, shadowed
+
+    def _may_be_foreign(self, target: str, attributes: Iterable[str] = ()) -> bool:
+        """Whether another configured module may define a name."""
+        return bool(self.project.modules_behind(target, attributes) - {self.module})
 
     def _binding_target(self, name: str, owner: Scope, binding: Binding) -> str | None:
         if binding.kind == IMPORT:
@@ -211,8 +220,8 @@ class _FileAnalyzer:
             if site.unsupported:
                 unresolved = not site.package or self.project.module_of(site.package)
             else:
-                internal = self.project.module_of(site.target)
-                unresolved = internal and self.project.lookup(site.target) is None
+                origin = self.project.resolve(site.target)
+                unresolved = self.project.module_of(origin) and not self.project.lookup(origin)
             if unresolved:
                 self._unknown("UNRESOLVED_IMPORT", site.line)
 
@@ -262,10 +271,13 @@ class _FileAnalyzer:
         is_session = isinstance(func, ast.Attribute) and func.attr in SESSION_METHODS
         if is_session and (not target or (export and export.kind == VALUE)):
             self._session_call(site, func)
-        elif target and target != self.module and export:  # None was reported at the import
-            if self._is_column_method(dotted):
-                return
-            self._module_call(site, target, dotted.rpartition(".")[2], export)
+        elif target and target != self.module:
+            if export is None:
+                self._unknown("UNRESOLVED_IMPORT", line)
+            elif not self._is_column_method(dotted):
+                self._module_call(site, target, dotted.rpartition(".")[2], export)
+        elif export and self._may_be_foreign(dotted):
+            self._unknown("UNRESOLVED_IMPORT", line)
 
     def _is_column_method(self, dotted: str) -> bool:
         """Whether a call like `Stock.id.in_(...)` only builds an expression."""
@@ -276,7 +288,7 @@ class _FileAnalyzer:
     def _module_call(self, site: CallSite, target: str, symbol: str, export: Export) -> None:
         line = site.node.lineno
         if export.kind == IMPORT:
-            self._unknown("UNRESOLVED_IMPORT", line)  # re-exports are not followed
+            self._unknown("UNRESOLVED_IMPORT", line)  # one of several imports
         elif export.kind == CLASS and (export.table or not export.has_methods):
             pass  # building a model, DTO or exception runs no logic of the module
         elif export.kind != FUNCTION or not IDENTIFIER.fullmatch(symbol):
@@ -325,6 +337,10 @@ class _FileAnalyzer:
                 self._unknown("UNKNOWN_MODEL", line)
         elif func.attr == "add_all":
             self._unknown("UNKNOWN_MODEL", line)
+        elif func.attr == "query":
+            names = [n for a in node.args for n in ast.walk(a) if isinstance(n, ast.Name)]
+            if any(self._table(n, site.scope, site.seq) for n in names):
+                self._unknown("DYNAMIC_SQL", line)
         else:
             model = argument.func if isinstance(argument, ast.Call) else argument
             if self._table(model, site.scope, site.seq):

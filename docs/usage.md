@@ -100,9 +100,10 @@ modushift scan --root . --config modushift.json --out ../modushift-report --fail
 The analyzer recognizes these patterns:
 
 - FastAPI routes declared on a module-level `APIRouter()` or `FastAPI()` with a literal path
-- Calls to top-level functions of another module, through any import alias, absolute or relative
+- Calls to top-level functions of another module, through any import alias, absolute or relative. Re-exports are followed, and the call counts toward the module that defines the function
 - Models with a literal `__tablename__`
 - `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
+- Selected columns and expressions, such as `select(Order.id, func.max(Order.total))` and `select(func.count()).select_from(Order)`
 - Clauses chained to these statements: `where`, `filter`, `filter_by`, `having`, `order_by`, `group_by`, `distinct`, `limit`, `offset`, `values`, `returning` and `with_for_update`. Columns of other models in a clause count as reads of their tables
 - The same statements passed to `scalar`, `scalars`, `stream` or `stream_scalars`
 - Statements stored in a variable of the same function, including `stmt = stmt.where(...)`. Every assignment that may reach the call counts, so tables from all branches are reported
@@ -116,12 +117,14 @@ These are reported as unknown (R06):
 - Joins, loader options, subqueries, aliases and `text(...)`
 - Clauses with a condition that was built elsewhere, such as `where(condition)` or `where(*conditions)`
 - Relationship checks with `any(...)` or `has(...)`
-- Statements selecting single columns, such as `select(Order.id)`
+- Columns of an unknown origin, such as `select(column)` or `select(*columns)`
 - Statements that come from a parameter, a function call, or a variable outside the function
 - Other session methods, such as `db.get(Order, id)` or `db.add_all(...)`
 - Raw SQL
 - `add` on an object that might be a session, such as `self.repository.add(order)`. Sets are recognized if the function or class assigns or annotates them
-- Star imports, relative imports above the scan root and calls through a re-export
+- Star imports and relative imports above the scan root
+- Names with several possible imports, such as in `try` and `except ImportError`, if one of them belongs to another module
+- Names in an `__init__.py` that are also the name of a submodule, unless they come from it, as in `from .reserve import reserve`
 - Calls to a class with methods that belongs to another module
 - Aliases that are reassigned before they are used
 

@@ -12,6 +12,7 @@ Notable changes are listed here, in the format of [Keep a Changelog](https://kee
 - Analysis of `where`, `order_by`, `limit`, `values` and other clauses, including the tables they refer to
 - Recognition of statements stored in a variable, and of `scalar`, `scalars`, `stream` and `stream_scalars`
 - Support for sessions stored on an object, such as `self.db`, and for relative imports
+- Re-exports are followed to the defining module, and statements that select columns are analyzed
 - Risk rules R01 to R07 and the module statuses `BLOCKED`, `REVIEW` and `CANDIDATE`
 - `--fail-on blocker` to enforce the rules in CI
 

@@ -150,6 +150,8 @@ def unknown(symbol, line):
         ("self.db.execute(q)\ndb.scalars(q)\ndb.add_all(xs)\nresult.scalar()\nnp.scalar(1)",
          [unknown("DYNAMIC_SQL", 1), unknown("DYNAMIC_SQL", 2), unknown("UNKNOWN_MODEL", 3)]),
         ("from inventory.models import Stock\ndb.get(Stock, 1)\ncache.get(key)", [unknown("DYNAMIC_SQL", 2)]),
+        ("from inventory.models import Stock\ndb.query(x, max(Stock.id))\nclient.query(q, a=1)",
+         [unknown("DYNAMIC_SQL", 2)]),
     ],
 )
 def test_patterns(source, expected):
@@ -202,12 +204,89 @@ def test_transaction_in_async_with():
     assert orders(source) == [(*CALL, 4), (*TX, 4)]
 
 
-def test_re_exports_are_not_followed():
+REEXPORTS = {
+    "inventory/__init__.py": """
+        from inventory import service as svc
+        from inventory.gone import lost
+        from inventory.models import Stock as Item
+        from inventory.release import release
+        from inventory.service import reserve as hold, limit
+        from inventory.ring import ring
+        try:
+            from inventory.service import reserve as either
+        except ImportError:
+            from inventory.models import Plain as either
+        """,
+    "inventory/release.py": "from inventory.service import release",
+    "inventory/ring.py": "from inventory import ring as ring",
+    "inventory/worker.py": "def run(db): ...",
+    "notify/__init__.py": "from inventory import worker\nclient = Client()",
+    "notify/worker.py": "def run(db): ...",
+    "notify/client.py": "def send(db): ...",
+    "orders/__init__.py": "from orders.compat import hold as task",
+    "orders/task.py": "from inventory.worker import run",
+    "notify/deep.py": "from orders.compat import reserve",
+    "orders/compat.py": """
+        from core.db import session
+        from inventory import hold
+        from sqlalchemy import select as pick
+        try:
+            from inventory.service import reserve
+        except ImportError:
+            reserve = None
+        try:
+            from orjson import dumps
+        except ImportError:
+            from json import dumps
+        """,
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from inventory import hold\nhold(db)", [(*CALL, 2)]),
+        ("from inventory import hold as h\nwith db.begin():\n  h(db)", [(*CALL, 3), (*TX, 3)]),
+        ("import inventory\ninventory.hold(db)\ninventory.svc.reserve(db)", [(*CALL, 2), (*CALL, 3)]),
+        ("from inventory import Item\ndb.add(Item())", [("WRITE", "stock", "add", 2)]),
+        # The function hides the module of the same name
+        ("from inventory import release\nrelease(db)", [("CALL", "inventory", "release", 2)]),
+        ("from inventory.release import release\nrelease(db)", [("CALL", "inventory", "release", 2)]),
+        # The package binds the name of a submodule to something else
+        ("import notify.worker as w\nw.run(db)", [unknown("DYNAMIC_CALL", 2)]),
+        ("import notify.worker\nnotify.worker.run(db)", [unknown("DYNAMIC_CALL", 2)]),
+        ("from orders import task\ntask.run(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from notify.worker import run\nrun(db)", [("CALL", "notify", "run", 2)]),
+        ("from notify import client\nclient.send(db)", [unknown("DYNAMIC_CALL", 2)]),
+        # Through a file of the same module
+        ("from orders.compat import hold\nhold(db)", [(*CALL, 2)]),
+        ("from orders import compat\ncompat.hold(db)", [(*CALL, 2)]),
+        ("from inventory.models import Stock\nfrom orders.compat import pick, session\n"
+         "session.execute(pick(Stock))", [("READ", "stock", "select", 3)]),
+        ("from orders.compat import hold\nhold = 1\nhold(db)", [unknown("SHADOWED", 3)]),
+        ("from orders.compat import dumps\ndumps(1)", []),
+        # Unclear
+        ("from inventory import limit\nlimit.bit_length()", [unknown("DYNAMIC_CALL", 2)]),
+        ("from inventory import either\neither(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from orders.compat import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from notify.deep import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from inventory import lost", [unknown("UNRESOLVED_IMPORT", 1)]),
+        ("import inventory\ninventory.lost(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from inventory import service\nservice.gone(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from inventory import ring\nring(db)", [unknown("DYNAMIC_CALL", 2)]),
+    ],
+)
+def test_re_exports(source, expected):
+    assert facts(REEXPORTS | {"orders/x.py": source}, "orders/x.py") == sorted(expected)
+
+
+def test_re_exports_that_never_end():
     files = {
-        "inventory/__init__.py": "from inventory.service import reserve",
-        "orders/x.py": "from inventory import reserve\nreserve(db)",
+        "inventory/loop.py": "from inventory.loop import a as b, b as a\nfrom inventory.loop.c import d as c",
+        "orders/x.py": "from inventory.loop import a\nfrom inventory import loop\na(db)\nloop.c.x(db)",
     }
-    assert facts(files, "orders/x.py") == [unknown("UNRESOLVED_IMPORT", 2)]
+    found = facts(files, "orders/x.py")
+    assert {(kind, line) for kind, _, _, line in found} == {("UNKNOWN", 3), ("UNKNOWN", 4)}
 
 
 def test_calls_within_a_module_are_not_facts():
@@ -346,6 +425,16 @@ from orders.models import LIMIT, Order, Status, Vip, table
         ("select(Order).filter_by(id=order_id).order_by(Order.at.desc(), 'id').limit(n).offset(n * 2)", [ORDER]),
         ("select(Order).group_by(Order.a).having(func.count() > 1).order_by(func.count().desc())", [ORDER]),
         ("select(Order).distinct().with_for_update(skip_locked=True)", [ORDER]),
+        # Columns
+        ("select(Order.id)", [ORDER]),
+        ("select(Order.id, Order.a.label('x'), sa.func.max(Order.b) + 1).where(Order.c == 1)", [ORDER]),
+        ("select(Order, Stock.sku).where(Order.sku == Stock.sku)", [ORDER, READ_STOCK]),
+        ("select(func.coalesce(Order.a, Stock.a, n))", [ORDER, READ_STOCK]),
+        ("select(sa.case((Order.a == 1, Stock.b), else_=None), 1)", [ORDER, READ_STOCK]),
+        ("select(func.count()).select_from(Order).where(Order.a == 1)", [ORDER]),
+        ("select(func.count()).where(Order.a == 1)", [ORDER]),
+        ("select(1)", []),
+        ("select(sa.literal(1), sa.true())", []),
         ("select(Order).where(Order.id == existing.id)", [ORDER]),
         ("select(Order).where(Order.id == made.id, Order.x == row.x)", [ORDER]),
         ("update(Order).where(Order.id == 1).values(status=Status.PAID, **changes)",
@@ -649,7 +738,7 @@ def nested(source, path="app/orders/x.py"):
         ("from ..inventory.service import *", [unknown("UNRESOLVED_IMPORT", 1)]),
         ("from .models import *", [unknown("UNRESOLVED_IMPORT", 1)]),
         ("from ..core import *", []),
-        ("from ..inventory import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 2)]),
+        ("from ..inventory import reserve\nreserve(db)", [(*CALL, 2)]),
         # Above the scan root, where the same modules may have another name
         ("from ....app.inventory.service import reserve\nreserve(db)", [unknown("UNRESOLVED_IMPORT", 1)]),
         ("from .... import *", [unknown("UNRESOLVED_IMPORT", 1)]),
@@ -663,3 +752,41 @@ def test_relative_imports_in_a_package_file():
     source = "from .models import Order\nfrom ..inventory.service import reserve\ndb.add(Order())\nreserve(db)"
     path = "app/orders/__init__.py"
     assert nested(source, path) == [(*CALL, 4), ("WRITE", "orders", "add", 3)]
+
+
+UNCLEAR = ("UNKNOWN", "", "UNKNOWN_MODEL")
+
+
+@pytest.mark.parametrize(
+    ("columns", "known"),
+    [
+        ("", []),
+        ("func.now()", []),
+        ("'secret'", []),
+        ("column", []),
+        ("alias", []),
+        ("alias.id", []),
+        ("Vip.id", []),
+        ("User.id", []),
+        ("text('secret')", []),
+        ("table.c.id", []),
+        ("subquery", []),
+        ("subquery.c.id", []),
+        ("*given", []),
+        ("Order.id, *given", [ORDER]),
+        ("Order.id, given", [ORDER]),
+        ("Order.id, select(Stock.id).scalar_subquery()", [ORDER, READ_STOCK]),
+        ("aliased(Order)", [ORDER]),
+    ],
+)
+def test_unclear_columns(columns, known):
+    assert clauses(f"select({columns})") == sorted([*known, UNCLEAR])
+
+
+def test_unclear_source_of_a_count():
+    for source in ("subquery", "select(Order).subquery()", "given", "sa.join(Order, Stock)"):
+        assert DYNAMIC[:3] in clauses(f"select(func.count()).select_from({source})")
+
+
+def test_write_statements_take_no_columns():
+    assert clauses("update(Order.id)") == [UNCLEAR]

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from modushift_python.project import Project
-from modushift_python.scopes import IMPORT, VALUE, Binding, Blocks, Scope, reaching, visible
+from modushift_python.scopes import VALUE, Binding, Blocks, Scope, reaching, visible
 
 OPERATIONS = {
     f"{package}.{name}": name
@@ -22,7 +22,7 @@ OPERATIONS = {
 # Methods whose arguments decide which rows or columns are used. An argument
 # without a model may be a condition that was built elsewhere.
 EXPRESSION_METHODS = {
-    "where", "filter", "having", "order_by", "group_by", "distinct", "returning",
+    "where", "filter", "having", "order_by", "group_by", "distinct", "returning", "select_from",
 }  # fmt: skip
 # Methods that take plain values.
 VALUE_METHODS = {"filter_by", "limit", "offset", "values", "with_for_update"}
@@ -75,6 +75,7 @@ class Statement:
     clause_tables: set[str] = field(default_factory=set)
     unknown: set[str] = field(default_factory=set)
     _recognized: bool = False
+    _needs_table: bool = False
     _seen: set[Binding] = field(default_factory=set)
 
     def extra_tables(self) -> set[str]:
@@ -103,6 +104,8 @@ class Statement:
             self.clause_tables |= clauses.tables
             if clauses.unclear:
                 self.unknown.add("DYNAMIC_SQL")
+        if self._needs_table and not (self.operations or self.clause_tables or self.unknown):
+            self.unknown.add("UNKNOWN_MODEL")
 
     def _operation(self, base: ast.expr, scope: Scope, seq: int) -> bool:
         """Record `select(Model)` and its siblings. Return False for anything else."""
@@ -112,11 +115,27 @@ class Statement:
         if not operation:
             return False
         self._recognized = True
-        tables = [self.project.table_of(self.resolve(a, scope, seq)[0]) for a in base.args]
-        if not tables or not all(tables):
-            self.unknown.add("UNKNOWN_MODEL")
+        if operation == "select":
+            tables = self._columns(base.args, scope, seq)
+        else:
+            tables = {self.project.table_of(self.resolve(a, scope, seq)[0]) for a in base.args}
+            if not tables or "" in tables:
+                self.unknown.add("UNKNOWN_MODEL")
         self.operations |= {(operation, table) for table in tables if table}
         return True
+
+    def _columns(self, arguments: list[ast.expr], scope: Scope, seq: int) -> set[str]:
+        """Return the tables of the models and columns that a select names."""
+        columns = Clauses(self.project, self.resolve, scope, seq)
+        for argument in arguments:
+            columns.expression(argument)
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                columns.unclear = True  # raw SQL in old versions
+        if columns.unclear:
+            self.unknown.add("UNKNOWN_MODEL")
+        # `select(1)` reads nothing, but `select(func.count())` needs a source.
+        self._needs_table |= not arguments or columns.calls_database
+        return columns.tables
 
     def _assignments(self, name: str, scope: Scope, seq: int, blocks: Blocks) -> list:
         """Return the values that a variable of the same function may hold."""
@@ -148,16 +167,17 @@ class Clauses:
     seq: int
     tables: set[str] = field(default_factory=set)
     unclear: bool = False
+    calls_database: bool = False  # with a function of the database, such as `count`
 
     def add(self, clause: ast.Call) -> None:
         checked = clause.func.attr in EXPRESSION_METHODS
         for argument in (*clause.args, *(k.value for k in clause.keywords)):
             if checked:
-                self._expression(argument)
+                self.expression(argument)
             else:
                 self._visit(argument)
 
-    def _expression(self, expr: ast.expr) -> None:
+    def expression(self, expr: ast.expr) -> None:
         """Check each operand of AND, OR and NOT on its own."""
         match expr:
             case ast.BinOp(left=left, op=ast.BitAnd() | ast.BitOr(), right=right):
@@ -175,7 +195,7 @@ class Clauses:
                     self.unclear = True
                 self._visit(expr)
         for operand in operands:
-            self._expression(operand)
+            self.expression(operand)
 
     def _is_recognizable(self, expr: ast.expr) -> bool:
         """A condition must mention a model, or contain no local names at all."""
@@ -241,9 +261,11 @@ class Clauses:
             self.unclear |= self._may_hold_sql(root.id)
         elif dotted.startswith("sqlalchemy."):
             dotted = SQL_PACKAGE.sub("sqlalchemy.", dotted)
+            is_function = dotted.startswith("sqlalchemy.func.")
+            self.calls_database |= is_function
             self.unclear |= not (
                 dotted in SAFE_FUNCTIONS
-                or dotted.startswith("sqlalchemy.func.")
+                or is_function
                 or SQL_TYPE.fullmatch(dotted)
             )
         elif not self.project.module_of(dotted):
@@ -258,7 +280,7 @@ class Clauses:
                 self.unclear |= not export.is_enum
         else:
             export = self.project.lookup(dotted)
-            self.unclear |= export is None or export.kind == IMPORT
+            self.unclear |= export is None or export.ambiguous or bool(export.targets)
 
     def _may_hold_sql(self, name: str) -> bool:
         """Whether a variable may hold a statement, alias or column."""
