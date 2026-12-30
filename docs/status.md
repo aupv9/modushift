@@ -25,6 +25,6 @@ Parts of the original specification package are not in this repository. These fi
 1. **Parent of `--out`.** The PRD example writes to `out/scan` on a fresh checkout, while the TSD requires the parent directory to exist. The tool follows the TSD.
 2. **Module directories in the request.** The analyzer needs them to recognize internal imports, even for empty modules. The TDD does not mention them.
 3. **Classes of other modules.** The TSD defines calls only for top-level functions. Calling a class that has methods, such as `InventoryService(db)`, is reported as unknown so that the dependency is not lost. Classes without methods and mapped models are ignored.
-4. **Database access outside the specified patterns.** `db.add_all(...)`, `db.get(Model, ...)` and similar calls are reported as unknown.
+4. **Database access outside the specified patterns.** `db.add_all(...)`, `db.query(Model)` and similar calls are reported as unknown.
 
 Changes to the specification itself are listed in section 8 of the [TSD](specs/TSD.md).

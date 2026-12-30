@@ -12,7 +12,7 @@ import (
 
 // Limitations is repeated in every Markdown artifact.
 const Limitations = "These results come from static analysis. The tool does not follow callbacks, star imports, " +
-	"ORM relationships, raw SQL, joins, subqueries or " +
+	"lazily loaded ORM relationships, raw SQL, subqueries or " +
 	"run-time dependency injection. `CANDIDATE` only means that no obstacle was found within the supported patterns."
 
 type explanation struct{ reason, action string }

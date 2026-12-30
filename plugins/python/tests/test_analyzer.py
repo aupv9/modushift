@@ -135,7 +135,7 @@ def unknown(symbol, line):
          from sqlalchemy import select
          from inventory.models import Stock
          db.execute(select(Stock).join(Stock.items))
-         """, [unknown("DYNAMIC_SQL", 3)]),
+         """, [("READ", "stock", "select", 3), unknown("DYNAMIC_SQL", 3)]),
         ("from sqlalchemy import select\ndb.execute(select(Missing))", [unknown("UNKNOWN_MODEL", 2)]),
         ("""
          from sqlalchemy import select
@@ -149,7 +149,7 @@ def unknown(symbol, line):
         # Database access outside P04 is reported, not lost.
         ("self.db.execute(q)\ndb.scalars(q)\ndb.add_all(xs)\nresult.scalar()\nnp.scalar(1)",
          [unknown("DYNAMIC_SQL", 1), unknown("DYNAMIC_SQL", 2), unknown("UNKNOWN_MODEL", 3)]),
-        ("from inventory.models import Stock\ndb.get(Stock, 1)\ncache.get(key)", [unknown("DYNAMIC_SQL", 2)]),
+        ("from inventory.models import Stock\ndb.get(Stock, 1)\ncache.get(key)", [("READ", "stock", "select", 2)]),
         ("from inventory.models import Stock\ndb.query(x, max(Stock.id))\nclient.query(q, a=1)",
          [unknown("DYNAMIC_SQL", 2)]),
     ],
@@ -489,7 +489,7 @@ def test_unclear_clauses_keep_the_table_and_add_an_unknown(statement):
 @pytest.mark.parametrize(
     "statement",
     [
-        "select(Order).join(Stock).where(Order.id == 1)",
+        "select(Order).union_all(other).where(Order.id == 1)",
         "select(Order).options(selectinload(Order.items))",
         "select(Order).union(other)",
         "build().where(Order.id == 1)",
@@ -633,7 +633,7 @@ def test_statement_variables(body, expected):
         ("stmt = None\ndb.execute(stmt)\ndb.execute('secret')", []),
         ("db.execute(stmt)\nstmt = select(Order)\ndb.execute(undefined)", []),
         ("stmt = select(Order)\ndef g():\n  db.execute(stmt)", []),
-        ("stmt = select(Order).join(Stock)\ndb.execute(stmt)", []),
+        ("stmt = select(Order).union(given)\ndb.execute(stmt)", []),
         ("stmt = select(Order).where(*given)\ndb.execute(stmt)", [ORDER]),
         ("stmt = select(Order)\nif flag:\n  stmt = add_filters(stmt)\ndb.execute(stmt)", [ORDER]),
         ("stmt = select(Order)\nif flag: stmt += 1\ndb.execute(stmt)", [ORDER]),
@@ -790,3 +790,155 @@ def test_unclear_source_of_a_count():
 
 def test_write_statements_take_no_columns():
     assert clauses("update(Order.id)") == [UNCLEAR]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("await db.get(Stock, id)", [READ_STOCK]),
+        ("self.db.get_one(Stock, (1, 2), with_for_update=True)", [READ_STOCK]),
+        ("db.get(ident=id, entity=Stock)", [READ_STOCK]),
+        ("db.get(Stock, id, options=[load])", [READ_STOCK, DYNAMIC[:3]]),
+        ("db.get(Stock, id, **options)", [READ_STOCK, DYNAMIC[:3]]),
+        # Not a session
+        ("db.get(Stock)", []),
+        ("db.get(key, None)", []),
+        ("db.get('key', 1)", []),
+        ("handlers = {}\nhandlers.get(Stock, None)", []),
+        ("self.handlers.get(Stock, None)", []),
+        ("db.delete(url)", []),
+        # Unknown models
+        ("db.get(User, id)", [UNKNOWN_MODEL := ("UNKNOWN", "", "UNKNOWN_MODEL")]),
+        ("db.get(Plain, id)", [UNKNOWN_MODEL]),
+        ("db.commit(); db.get(model, id)", [UNKNOWN_MODEL]),
+        ("db.commit(); db.get('key', 1)", []),
+        ("db.commit(); self.db.get(model, id)", []),
+        # Other methods
+        ("db.commit(); db.delete(item)", [UNKNOWN_MODEL]),
+        ("db.commit(); db.merge(item)", [UNKNOWN_MODEL]),
+        ("new = Stock()\ndb.merge(new)", [DYNAMIC[:3]]),
+    ],
+)
+def test_session_get(body, expected):
+    lines = [
+        "from core.models import User",
+        "from inventory.models import Plain, Stock",
+        "class A:",
+        "  handlers: dict[type, str] = {}",
+        "  async def f(self, db, id, item, key, load, model, options, url):",
+        *(f"    {line}" for line in body.split("\n")),
+    ]
+    assert [f[:3] for f in orders("\n".join(lines))] == sorted(expected)
+
+
+def test_objects_of_other_modules_are_not_mistaken_for_sessions():
+    files = {"notify/client.py": "client = Client()", "orders/x.py": "from notify.client import client\n"}
+    files["orders/x.py"] += "client.get(url)\nclient.delete(url)"
+    assert facts(files, "orders/x.py") == [unknown("DYNAMIC_CALL", 2), unknown("DYNAMIC_CALL", 3)]
+
+
+ITEM = ("READ", "items", "select")
+JOIN_FILES = {
+    "orders/models.py": """
+        from __future__ import annotations
+        from typing import TYPE_CHECKING, Optional
+        import inventory.models as stock_models
+        from core.models import User
+        from sqlalchemy import orm
+        from sqlalchemy.orm import Mapped, mapped_column, relationship
+        from inventory.models import Stock
+        if TYPE_CHECKING:
+            from orders.item import Item
+        class Order(Base):
+            __tablename__ = "orders"
+            by_class = relationship(Stock, back_populates="orders")
+            by_module = orm.relationship(stock_models.Stock)
+            by_keyword = relationship(argument=Stock)
+            by_name = relationship("Item")
+            by_path = relationship("orders.item.Item", lazy="selectin")
+            hinted: Mapped[list[Item]] = relationship(cascade="all")
+            quoted: Mapped["list['Item']"] = relationship()
+            optional: Mapped[Optional["Line"]] = relationship()
+            union: Mapped[Line | None] = relationship()
+            many = relationship("Item", secondary="order_items")
+            many_too = relationship("Item", order_items)
+            options = relationship("Item", **options)
+            keyed: Mapped[dict[str, Item]] = relationship()
+            late = relationship(lambda: Item)
+            outside = relationship(User)
+            missing = relationship("Missing")
+            twice = relationship("Twice")
+            custom = make_relationship("Item")
+            plain: Mapped[Item]
+            again = relationship("Item")
+            again = other
+        """,
+    "orders/item.py": """
+        class Item(Base):
+            __tablename__ = "items"
+        class Line(Base):
+            __tablename__ = "lines"
+        class Twice(Base):
+            __tablename__ = "twice"
+        """,
+    "notify/models.py": "class Twice(Base):\n    __tablename__ = 'other'",
+}
+
+
+def joined(statement):
+    source = (
+        "from sqlalchemy import func, select\nfrom inventory.models import Plain, Stock\n"
+        "from orders.item import Item\nfrom orders.models import Order\n"
+        f"def f(db, given, flag): db.execute({statement})"
+    )
+    return [f[:3] for f in facts(JOIN_FILES | {"orders/x.py": source}, "orders/x.py")]
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("select(Order).join(Stock)", [ORDER, READ_STOCK]),
+        ("select(Order.id).join(Stock, Order.sku == Stock.sku).where(Stock.a > 1)", [ORDER, READ_STOCK]),
+        ("select(Order).outerjoin(target=Stock, onclause=Order.a == Stock.a)", [ORDER, READ_STOCK]),
+        ("select(Order).join(Stock, isouter=flag, full=True).join(Item)", [ITEM, ORDER, READ_STOCK]),
+        ("select(func.count()).join_from(Order, Stock, Order.a == Stock.a)", [ORDER, READ_STOCK]),
+        ("select(func.count()).outerjoin_from(Order, Stock)", [ORDER, READ_STOCK]),
+        ("select(func.count()).select_from(Order).join(Stock)", [ORDER, READ_STOCK]),
+        ("select(Order).join(Item, Order.by_name)", [ITEM, ORDER]),
+        ("select(Stock).join(Stock)", [READ_STOCK]),
+    ],
+)
+def test_joins(statement, expected):
+    assert joined(statement) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "table"),
+    [
+        ("by_class", "stock"), ("by_module", "stock"), ("by_keyword", "stock"), ("by_name", "items"),
+        ("by_path", "items"), ("hinted", "items"), ("quoted", "items"), ("optional", "lines"),
+        ("union", "lines"), ("many", ""), ("many_too", ""), ("options", ""), ("keyed", ""),
+        ("late", ""), ("outside", ""), ("missing", ""), ("twice", ""), ("custom", ""), ("plain", ""),
+        ("again", ""), ("undefined", ""),
+    ],
+)  # fmt: skip
+def test_joins_along_relationships(name, table):
+    related = ("READ", table, "select") if table else DYNAMIC[:3]
+    assert joined(f"select(Order).join(Order.{name})") == sorted([ORDER, related])
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "", "given", "*given", "**given", "Plain", "Order.id == 1", "select(Order).subquery()",
+        "Order, given", "Order, Order.many", "Order.by_name.and_(Order.a == 1)", "Order.by_name.of_type(given)",
+    ],
+)  # fmt: skip
+def test_unclear_joins(arguments):
+    assert joined(f"select(Order).join({arguments})") == [ORDER, DYNAMIC[:3]]
+
+
+@pytest.mark.parametrize("name", ["by_name", "many", "missing"])
+def test_relationships_in_conditions(name):
+    assert joined(f"select(Order).where(Order.{name} == None)") == [ORDER, DYNAMIC[:3]]
+    assert joined(f"select(Order.{name})") == [ORDER, UNCLEAR]

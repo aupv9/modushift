@@ -8,10 +8,11 @@ import ast
 import re
 import sys
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from modushift_python.project import Export, Project, prefixes
+from modushift_python.relationships import find_relationships
 from modushift_python.scopes import (
     CLASS,
     FUNCTION,
@@ -25,7 +26,7 @@ from modushift_python.scopes import (
     dotted_name,
     visible,
 )
-from modushift_python.statements import Statement
+from modushift_python.statements import Statement, is_class_name
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 TABLE = re.compile(r"[a-z][a-z0-9_]{0,62}")
@@ -40,10 +41,14 @@ ROUTERS = {
 STATEMENT_METHODS = {"execute", "scalar", "scalars", "stream", "stream_scalars"}
 # Session methods outside P04 that still reach the database. They are reported
 # as UNKNOWN so that the access is not silently lost.
-MODEL_METHODS = {"get", "get_one", "merge", "query"}
+MODEL_METHODS = {"get", "get_one", "merge", "query", "delete"}
 SESSION_METHODS = {"add", "add_all"} | STATEMENT_METHODS | MODEL_METHODS
+# Methods that show that an object is a session, so that `db.get(model, id)` can
+# be told apart from `cache.get(key, default)`.
+SESSION_EVIDENCE = STATEMENT_METHODS | {"begin", "commit", "flush", "refresh", "rollback"}
 
 SET_TYPES = {"set", "frozenset", "Set", "MutableSet"}
+DICT_TYPES = {"dict", "defaultdict", "Dict", "Mapping", "MutableMapping"}
 
 # Attribute chains and `a + b + ...` expressions can nest deeply.
 RECURSION_LIMIT = 20_000
@@ -71,7 +76,7 @@ def analyze(modules: dict[str, str], files: list[tuple[str, str, bytes]]) -> lis
         name = _module_name(path)
         project.packages.update(prefixes(name.rpartition(".")[0]))
         try:
-            project.files[name] = _exports(_parse(path, content))
+            project.files[name] = _exports(_parse(path, content), name)
         except _ParseFailure as failure:
             project.files[name] = None
             facts[Fact("PARSE_ERROR", module, "", failure.symbol, path, failure.line)] = None
@@ -113,16 +118,20 @@ def _count_newlines(data: bytes) -> int:
     return data.count(b"\n") + data.count(b"\r") - data.count(b"\r\n")
 
 
-def _exports(scopes: FileScopes) -> dict[str, Export]:
-    return {name: _export(bindings) for name, bindings in scopes.module.bindings.items()}
+def _exports(scopes: FileScopes, file: str) -> dict[str, Export]:
+    return {
+        name: _export(bindings, scopes, file) for name, bindings in scopes.module.bindings.items()
+    }
 
 
-def _export(bindings: list[Binding]) -> Export:
+def _export(bindings: list[Binding], scopes: FileScopes, file: str) -> Export:
     kinds = {b.kind for b in bindings}
     if kinds == {CLASS} and len(bindings) == 1:
         body = bindings[0].node.body
         methods = any(isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) for n in body)
-        return Export(CLASS, _table_name(body), methods, _is_enum(bindings[0].node))
+        table = _table_name(body)
+        relationships = find_relationships(bindings[0].node, scopes, file) if table else {}
+        return Export(CLASS, table, methods, _is_enum(bindings[0].node), relationships)
     # Several definitions of one function are overloads or platform variants.
     kind = kinds.pop() if len(kinds) == 1 and kinds != {CLASS} else VALUE
     return Export(kind, targets=frozenset(b.target for b in bindings if b.kind == IMPORT))
@@ -154,6 +163,12 @@ class _FileAnalyzer:
         self.name = _module_name(path)
         self.scopes = scopes
         self.facts: list[Fact] = []
+        functions = [site.node.func for site in scopes.calls]
+        self.sessions = {
+            dotted_name(f.value)
+            for f in functions
+            if isinstance(f, ast.Attribute) and f.attr in SESSION_EVIDENCE
+        } - {""}
 
     def run(self) -> list[Fact]:
         self._imports()
@@ -270,8 +285,11 @@ class _FileAnalyzer:
         export = self.project.lookup(dotted) if target else None
         is_session = isinstance(func, ast.Attribute) and func.attr in SESSION_METHODS
         if is_session and (not target or (export and export.kind == VALUE)):
+            before = len(self.facts)
             self._session_call(site, func)
-        elif target and target != self.module:
+            if len(self.facts) > before:
+                return
+        if target and target != self.module:
             if export is None:
                 self._unknown("UNRESOLVED_IMPORT", line)
             elif not self._is_column_method(dotted):
@@ -326,7 +344,7 @@ class _FileAnalyzer:
         elif func.attr == "add":
             # `groups[key].add(item)` is almost always a set, unlike `self.db.add(item)`.
             named = bool(dotted_name(func.value))
-            if named and self._is_set(func.value, site):
+            if named and self._holds(func.value, site, _is_set):
                 return
             table = self._instance_table(argument, site)
             if table and named:
@@ -341,10 +359,35 @@ class _FileAnalyzer:
             names = [n for a in node.args for n in ast.walk(a) if isinstance(n, ast.Name)]
             if any(self._table(n, site.scope, site.seq) for n in names):
                 self._unknown("DYNAMIC_SQL", line)
-        else:
-            model = argument.func if isinstance(argument, ast.Call) else argument
-            if self._table(model, site.scope, site.seq):
-                self._unknown("DYNAMIC_SQL", line)
+        elif func.attr in ("get", "get_one"):
+            self._get(site, func)
+        elif self._instance_table(argument, site):
+            self._unknown("DYNAMIC_SQL", line)
+        elif dotted_name(func.value) in self.sessions:
+            self._unknown("UNKNOWN_MODEL", line)
+
+    def _get(self, site: CallSite, func: ast.Attribute) -> None:
+        node, line = site.node, site.node.lineno
+        options = {k.arg: k.value for k in node.keywords}
+        model = node.args[0] if node.args else options.get("entity")
+        if model is None or len(node.args) + len(options) < 2:
+            return  # a session needs a class and a key
+        if self._holds(func.value, site, _is_dict):
+            return
+        dotted, _ = self._resolve(model, site.scope, site.seq)
+        found = self.project.class_of(dotted) if dotted else None
+        if table := self.project.table_of(dotted):
+            self._emit("READ", table, "select", line)
+            if "options" in options or None in options:
+                self._unknown("DYNAMIC_SQL", line)  # may load related tables
+        elif isinstance(model, ast.Constant):
+            return
+        elif (
+            dotted_name(func.value) in self.sessions
+            or (found and not found[1] and not found[0].is_enum)
+            or (dotted and not self.project.module_of(dotted) and is_class_name(dotted))
+        ):
+            self._unknown("UNKNOWN_MODEL", line)
 
     def _execute(self, site: CallSite, argument: ast.expr) -> None:
         line = site.node.lineno
@@ -357,17 +400,21 @@ class _FileAnalyzer:
         for symbol in sorted(statement.unknown):
             self._unknown(symbol, line)
 
-    def _is_set(self, receiver: ast.Name | ast.Attribute, site: CallSite) -> bool:
+    def _holds(
+        self, receiver: ast.expr, site: CallSite, matches: Callable[[Binding], bool]
+    ) -> bool:
         """Tell `seen.add(item)` on a set apart from `session.add(item)`."""
         if isinstance(receiver, ast.Name):
             _, bindings = next(visible(site.scope, receiver.id, site.seq), (None, []))
-        elif owner := class_of_self(receiver, site.scope, site.seq):
+        elif isinstance(receiver, ast.Attribute) and (
+            owner := class_of_self(receiver, site.scope, site.seq)
+        ):
             name = receiver.attr
             bindings = owner.attributes.get(name, []) + owner.bindings.get(name, [])
         else:
             return False
         values = [b for b in bindings if b.annotation or not _is_none(b.node)]
-        return bool(values) and all(_is_set(b) for b in values)
+        return bool(values) and all(matches(b) for b in values)
 
     def _instance_table(self, expr: ast.expr, site: CallSite) -> str:
         """Return the table of `Model(...)`, or of a variable that holds one.
@@ -405,8 +452,19 @@ def _is_set(binding: Binding) -> bool:
     match binding.node:
         case ast.Set() | ast.SetComp() | ast.Call(func=ast.Name(id="set" | "frozenset")):
             return True
+    return _is_annotated(binding, SET_TYPES)
+
+
+def _is_dict(binding: Binding) -> bool:
+    match binding.node:
+        case ast.Dict() | ast.DictComp() | ast.Call(func=ast.Name(id="dict" | "defaultdict")):
+            return True
+    return _is_annotated(binding, DICT_TYPES)
+
+
+def _is_annotated(binding: Binding, types: set[str]) -> bool:
     annotation = binding.annotation
     if isinstance(annotation, ast.Subscript):
         annotation = annotation.value
     name = getattr(annotation, "attr", None) or getattr(annotation, "id", None)
-    return name in SET_TYPES
+    return name in types

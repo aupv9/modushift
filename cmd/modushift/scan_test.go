@@ -167,6 +167,9 @@ func TestPOSVariants(t *testing.T) {
 	const reExport = "from .models import Stock\n"
 	const columns = "from sqlalchemy import func, select\nfrom orders.models import Order\ndef f(db):\n" +
 		"    return db.execute(select(func.count(Order.id)).where(Order.id > 1))\n"
+	const get = "from orders.models import Order\ndef f(db):\n    return db.get(Order, 1)\n"
+	const foreignJoin = "from sqlalchemy import select\nfrom inventory.models import Stock\nfrom orders.models import Order\n" +
+		"def f(db):\n    return db.scalars(select(Order).join(Stock, Order.id == Stock.id))\n"
 	statuses := func(inventory, notify, orders string) map[string]string {
 		return map[string]string{"inventory": inventory, "notify": notify, "orders": orders}
 	}
@@ -197,6 +200,8 @@ func TestPOSVariants(t *testing.T) {
 			"orders/extra.py": "from inventory import Stock\ndef f(db):\n    db.add(Stock())\n"}, nil, 0, "",
 			statuses("BLOCKED", "CANDIDATE", "BLOCKED")},
 		{"columns", map[string]string{"orders/extra.py": columns}, nil, 0, "", statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"session get", map[string]string{"orders/extra.py": get}, nil, 0, "", statuses("REVIEW", "CANDIDATE", "REVIEW")},
+		{"foreign join", map[string]string{"orders/extra.py": foreignJoin}, nil, 0, "", statuses("REVIEW", "CANDIDATE", "REVIEW")},
 		{"unknown model", map[string]string{"orders/extra.py": addParameter}, nil, 0, "",
 			statuses("REVIEW", "REVIEW", "REVIEW")},
 		{"parse error", map[string]string{"orders/extra.py": "def ("}, nil, 4, "PARTIAL", statuses("REVIEW", "REVIEW", "REVIEW")},

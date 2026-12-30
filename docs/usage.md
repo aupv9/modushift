@@ -104,6 +104,8 @@ The analyzer recognizes these patterns:
 - Models with a literal `__tablename__`
 - `db.execute(select(Model))`, the same with `insert`, `update` and `delete`, and `db.add(Model(...))`
 - Selected columns and expressions, such as `select(Order.id, func.max(Order.total))` and `select(func.count()).select_from(Order)`
+- `db.get(Order, id)` and `db.get_one(Order, id)`
+- `join`, `outerjoin`, `join_from` and `outerjoin_from`, with a model or with a relationship such as `Order.items`. The model must declare it with `relationship(...)` and name its target
 - Clauses chained to these statements: `where`, `filter`, `filter_by`, `having`, `order_by`, `group_by`, `distinct`, `limit`, `offset`, `values`, `returning` and `with_for_update`. Columns of other models in a clause count as reads of their tables
 - The same statements passed to `scalar`, `scalars`, `stream` or `stream_scalars`
 - Statements stored in a variable of the same function, including `stmt = stmt.where(...)`. Every assignment that may reach the call counts, so tables from all branches are reported
@@ -114,12 +116,13 @@ The analyzer recognizes these patterns:
 These are reported as unknown (R06):
 
 - `db.add(order)` in any other case, for example when `order` is a parameter, comes from a query or is assigned twice
-- Joins, loader options, subqueries, aliases and `text(...)`
+- Loader options, unions, subqueries, aliases and `text(...)`
+- Joins to these, and along relationships with a `secondary` table or an unclear target
 - Clauses with a condition that was built elsewhere, such as `where(condition)` or `where(*conditions)`
-- Relationship checks with `any(...)` or `has(...)`
+- Relationships in conditions or columns, such as `Order.items.any(...)` or `Order.items == None`
 - Columns of an unknown origin, such as `select(column)` or `select(*columns)`
 - Statements that come from a parameter, a function call, or a variable outside the function
-- Other session methods, such as `db.get(Order, id)` or `db.add_all(...)`
+- Other session methods, such as `db.query(Order)`, `db.add_all(...)`, `db.merge(order)` or `db.delete(order)`
 - Raw SQL
 - `add` on an object that might be a session, such as `self.repository.add(order)`. Sets are recognized if the function or class assigns or annotates them
 - Star imports and relative imports above the scan root
@@ -131,8 +134,9 @@ These are reported as unknown (R06):
 These are not detected at all:
 
 - A subquery that reaches a clause through a function parameter or an object attribute, as in `Order.id.in_(ids)`, because `ids` is taken for a plain value
+- `db.get(model, id)`, `db.merge(order)` and `db.delete(order)` with a variable, if nothing else in the file shows that `db` is a session. Calls such as `db.commit()` or `db.execute(...)` on the same object do
 - Functions passed as callbacks, including `Depends(...)`
-- Accesses caused by ORM relationships, and dependency injection at run time
+- Accesses caused by loading ORM relationships, as in `order.items`, and dependency injection at run time
 - Database access through other libraries
 
 Because one unknown puts every module that is not blocked into `REVIEW`, projects that rely on these patterns will show few candidates.

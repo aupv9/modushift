@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
+from modushift_python.relationships import Target
 from modushift_python.scopes import CLASS, IMPORT, VALUE
 
 MAX_RE_EXPORTS = 20
@@ -17,6 +18,7 @@ class Export:
     table: str = ""  # for classes that are mapped models
     has_methods: bool = False
     is_enum: bool = False
+    relationships: dict[str, Target | None] = field(default_factory=dict)
     targets: frozenset[str] = frozenset()  # what the name, or its first part, may import
     ambiguous: bool = False
 
@@ -31,6 +33,7 @@ class Project:
     dirs: dict[str, str]  # dotted directory to module ID
     files: dict[str, dict[str, Export] | None] = field(default_factory=dict)  # None if unparsed
     packages: set[str] = field(default_factory=set)
+    _registry: dict[str, list[str]] | None = None  # class name to tables
 
     def module_of(self, dotted: str) -> str | None:
         """Return the configured module that contains a dotted name."""
@@ -107,6 +110,26 @@ class Project:
         """Return the table of a mapped class, or an empty string (P03)."""
         export = self.lookup(dotted) if dotted and self.module_of(dotted) else None
         return export.table if export else ""
+
+    def related_table(self, dotted: str | None) -> str:
+        """Return the table behind a relationship such as `module.Order.items`."""
+        found = self.class_of(dotted) if dotted else None
+        if not found or len(found[1]) != 1:
+            return ""
+        target = found[0].relationships.get(found[1][0])
+        if not target:
+            return ""
+        if target.module:
+            return self.table_of(self.resolve(target.module, target.attributes))
+        # SQLAlchemy finds classes by name too, and rejects ambiguous names.
+        if self._registry is None:
+            self._registry = {}
+            for exports in self.files.values():
+                for name, export in (exports or {}).items():
+                    if export.table:
+                        self._registry.setdefault(name, []).append(export.table)
+        tables = self._registry.get(target.class_name, [])
+        return tables[0] if len(tables) == 1 else ""
 
     def class_of(self, dotted: str) -> tuple[Export, list[str]] | None:
         """Split `module.Class.a.b` into the class and its attributes."""

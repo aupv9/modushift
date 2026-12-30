@@ -26,7 +26,9 @@ EXPRESSION_METHODS = {
 }  # fmt: skip
 # Methods that take plain values.
 VALUE_METHODS = {"filter_by", "limit", "offset", "values", "with_for_update"}
-CLAUSE_METHODS = EXPRESSION_METHODS | VALUE_METHODS
+# Methods that name tables, with the number of tables.
+JOIN_METHODS = {"join": 1, "outerjoin": 1, "join_from": 2, "outerjoin_from": 2}
+CLAUSE_METHODS = EXPRESSION_METHODS | VALUE_METHODS | JOIN_METHODS.keys()
 
 CONNECTIVES = {"sqlalchemy.and_", "sqlalchemy.or_", "sqlalchemy.not_"}
 # Everything else in SQLAlchemy may introduce a table, for example `aliased`,
@@ -46,6 +48,10 @@ MEMBERSHIP = {"in_", "not_in", "notin_"}
 COLLECTIONS = {"list", "tuple", "set", "sorted", "frozenset"}
 
 Resolve = Callable[[ast.expr, Scope, int], tuple[str | None, bool]]
+
+
+def is_class_name(dotted: str) -> bool:
+    return bool(CLASS_NAME.fullmatch(dotted.rpartition(".")[2]))
 
 
 def split_chain(statement: ast.expr) -> tuple[ast.expr, list[ast.Call]]:
@@ -170,12 +176,46 @@ class Clauses:
     calls_database: bool = False  # with a function of the database, such as `count`
 
     def add(self, clause: ast.Call) -> None:
+        if clause.func.attr in JOIN_METHODS:
+            self._join(clause)
+            return
         checked = clause.func.attr in EXPRESSION_METHODS
         for argument in (*clause.args, *(k.value for k in clause.keywords)):
             if checked:
                 self.expression(argument)
             else:
                 self._visit(argument)
+
+    def _join(self, clause: ast.Call) -> None:
+        count = JOIN_METHODS[clause.func.attr]
+        sources, conditions = clause.args[:count], clause.args[count:]
+        for keyword in clause.keywords:
+            if keyword.arg in ("from_", "target"):
+                sources.append(keyword.value)
+            elif keyword.arg == "onclause":
+                conditions.append(keyword.value)
+            else:
+                self.unclear |= keyword.arg is None  # `**options`
+                self._visit(keyword.value)
+        self.unclear |= len(sources) != count
+        for source in sources:
+            if not self._is_relationship(source):
+                self.unclear |= not self.project.table_of(self._dotted(source))
+                self._visit(source)
+        for condition in conditions:
+            if not self._is_relationship(condition):
+                # A model attribute alone is a relationship of an unknown kind.
+                self.unclear |= self._is_model(self._dotted(condition))
+                self.expression(condition)
+
+    def _is_relationship(self, expr: ast.expr) -> bool:
+        """Record both tables of a relationship such as `Order.items`, if it is one."""
+        dotted = self._dotted(expr)
+        table = self.project.related_table(dotted)
+        if table:
+            owner, _ = self.project.class_of(dotted)
+            self.tables |= {owner.table, table}
+        return bool(table)
 
     def expression(self, expr: ast.expr) -> None:
         """Check each operand of AND, OR and NOT on its own."""
@@ -273,9 +313,11 @@ class Clauses:
             names = dotted.split(".")[1:]
             self.unclear |= not called and any(CLASS_NAME.fullmatch(n) for n in names)
         elif found := self.project.class_of(dotted):
-            export, _ = found
+            export, attributes = found
             if export.table:
                 self.tables.add(export.table)
+                # `Order.items == None` queries the table behind the relationship.
+                self.unclear |= bool(attributes) and attributes[0] in export.relationships
             else:
                 self.unclear |= not export.is_enum
         else:
