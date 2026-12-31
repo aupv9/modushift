@@ -21,7 +21,7 @@ import (
 	"github.com/aupv9/modushift/internal/workspace"
 )
 
-const version = "0.1.0"
+const version = "0.1.0-beta"
 
 // Exit codes from TSD section 1.
 const (

@@ -1,6 +1,6 @@
 # Project status
 
-M1 is implemented against the [technical specification](specs/TSD.md), but it does not yet meet the release criteria in section 6 of the [PRD](specs/PRD.md).
+M1 is implemented against the [technical specification](specs/TSD.md), but it does not yet meet the release criteria in section 6 of the [PRD](specs/PRD.md). Version 0.1.0-beta is therefore a preview for feedback, not a stable release.
 
 ## Not verified yet
 

@@ -6,7 +6,7 @@ Please do not open a public issue. Use [private vulnerability reporting](https:/
 
 ## Supported versions
 
-There is no release yet. Fixes are made on `main` only.
+Only the latest release is supported. Fixes are made on `main` and are part of the next release.
 
 ## Scope
 

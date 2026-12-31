@@ -7,7 +7,7 @@ ModuShift is an offline static analyzer that helps you split a monolith safely. 
 
 The first milestone supports Python projects that use **FastAPI and SQLAlchemy**.
 
-> **Status: pre-release.** `scan` and `plan` work, but accuracy has not been measured on real projects yet. See [project status](docs/status.md).
+> **Status: beta.** `scan` and `plan` work, but accuracy has not been measured on real projects yet. Check each finding, and do not rely on `CANDIDATE` alone. See [project status](docs/status.md).
 
 ## Why
 

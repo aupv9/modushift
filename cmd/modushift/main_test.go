@@ -19,7 +19,7 @@ func TestRun(t *testing.T) {
 		wantStdout string // prefix
 		wantStderr string // prefix
 	}{
-		{"version", []string{"version"}, 0, "modushift 0.1.0 protocol 1 schema 1\n", ""},
+		{"version", []string{"version"}, 0, "modushift 0.1.0-beta protocol 1 schema 1\n", ""},
 		{"root help", []string{"--help"}, 0, "Usage:", ""},
 		{"version help", []string{"version", "--help"}, 0, "Usage:", ""},
 		{"scan help", []string{"scan", "--help"}, 0, "Usage:", ""},

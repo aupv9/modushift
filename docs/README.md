@@ -3,6 +3,7 @@
 - [Usage guide](usage.md): configuration, commands, rules, exit codes and limitations
 - [Architecture](architecture.md): components, data flow and design constraints
 - [Project status](status.md): what is unverified, and decisions the specifications leave open
+- [Release notes for 0.1.0-beta](releases/v0.1.0-beta.md)
 
 ## Specifications
 
