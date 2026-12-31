@@ -18,7 +18,7 @@ The [benchmark](../benchmarks/README.md) meets the PRD criteria for performance 
 | Peak memory, all processes | 1 GiB | 58 MiB | 80 MiB |
 | Identical reports | 3 runs | 24 of 24 | 24 of 24 |
 
-Measured on 30 December 2026 at commit `810b129`, on GitHub runners with 4 CPUs (AMD EPYC 7763) and 3 CPUs (Apple M1, virtual). The project is generated, so real code may take a different time.
+Measured on 30 December 2026 at commit `810b129`, on GitHub runners with 4 CPUs (AMD EPYC 7763) and 3 CPUs (Apple M1, virtual). Results vary between runs: a later one on macOS had a P95 of 6.36 s. The project is generated, so real code may take a different time.
 
 ## Provisional files
 
